@@ -23,12 +23,13 @@ jobs:
       - name: Yigish
         run: |
           mkdir classes
-          javac -source 1.3 -target 1.3 -bootclasspath libs/cldc.jar:libs/midp.jar -d classes *.java
+          javac -source 1.3 -target 1.3 -Xlint:-options -bootclasspath $JAVA_HOME/jre/lib/rt.jar:libs/cldc.jar:libs/midp.jar -d classes *.java
           cat > pg.pro <<'EOF'
           -injars classes
           -outjars pre.jar
           -libraryjars libs/cldc.jar
           -libraryjars libs/midp.jar
+          -libraryjars <java.home>/lib/rt.jar
           -microedition
           -dontobfuscate
           -dontoptimize
