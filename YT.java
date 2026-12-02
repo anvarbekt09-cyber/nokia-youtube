@@ -4,6 +4,11 @@ import javax.microedition.io.Connector;
 import javax.microedition.io.file.FileConnection;
 import javax.microedition.io.file.FileSystemRegistry;
 import javax.microedition.lcdui.*;
+import javax.microedition.media.Manager;
+import javax.microedition.media.Player;
+import javax.microedition.media.PlayerListener;
+import javax.microedition.media.control.VideoControl;
+import javax.microedition.media.control.VolumeControl;
 import javax.microedition.midlet.MIDlet;
 
 public class YT extends MIDlet {
@@ -25,24 +30,42 @@ class Vid {
     String root;
     String ext;
     int color;
+    long dur = -2;
 }
 
 class Finder implements Runnable {
     private App a;
     Finder(App a) { this.a = a; }
-    public void run() { a.scan(); }
+    public void run() {
+        a.scan();
+        a.loadMeta();
+    }
 }
 
-class App extends Canvas implements Runnable {
+class Starter implements Runnable {
+    private App a;
+    private Vid v;
+    private int token;
+    Starter(App a, Vid v, int token) {
+        this.a = a;
+        this.v = v;
+        this.token = token;
+    }
+    public void run() { a.startPlay(v, token); }
+}
+
+class App extends Canvas implements Runnable, PlayerListener {
     private static final int SPLASH = 0;
     private static final int HOME = 1;
-    private static final int[] PAL = { 0xC0392B, 0x8E44AD, 0x2471A3, 0x148F77, 0xCA6F1E, 0x707B7C, 0x34495E, 0x239B56 };
+    private static final int PLAY = 2;
+    private static final int[] PAL = { 0xE74C3C, 0xAF7AC5, 0x3498DB, 0x1ABC9C, 0xF39C12, 0x95A5A6, 0x5D6D7E, 0x2ECC71 };
 
-    private int state = SPLASH;
+    private volatile int state = SPLASH;
     private int t = 0;
     private int tick = 0;
-    private boolean alive = true;
+    private volatile boolean alive = true;
     private volatile boolean scanning = true;
+    private boolean started = false;
     private String err = null;
     private Vector vids = new Vector();
     private int sel = 0;
@@ -51,6 +74,24 @@ class App extends Canvas implements Runnable {
     private int toastT = 0;
     private int w;
     private int h;
+
+    private Player player = null;
+    private VideoControl vc = null;
+    private VolumeControl vol = null;
+    private volatile boolean playing = false;
+    private volatile boolean ended = false;
+    private boolean full = false;
+    private Vid cur = null;
+    private String status = null;
+    private long curSec = 0;
+    private long totSec = -1;
+    private int volLevel = 70;
+    private volatile int starts = 0;
+    private Object lock = new Object();
+    private Vector recs = new Vector();
+    private int rsel = 0;
+    private int rscroll = 0;
+
     private Font fLogo = Font.getFont(Font.FACE_SYSTEM, Font.STYLE_BOLD, Font.SIZE_LARGE);
     private Font fHead = Font.getFont(Font.FACE_SYSTEM, Font.STYLE_BOLD, Font.SIZE_MEDIUM);
     private Font fT = Font.getFont(Font.FACE_SYSTEM, Font.STYLE_BOLD, Font.SIZE_SMALL);
@@ -61,10 +102,21 @@ class App extends Canvas implements Runnable {
         w = getWidth();
         h = getHeight();
         new Thread(this).start();
-        new Thread(new Finder(this)).start();
     }
 
-    void stop() { alive = false; }
+    void stop() {
+        alive = false;
+        stopPlayer();
+    }
+
+    private void goHome() {
+        state = HOME;
+        if (!started) {
+            started = true;
+            new Thread(new Finder(this)).start();
+        }
+        repaint();
+    }
 
     public void run() {
         while (alive) {
@@ -73,10 +125,18 @@ class App extends Canvas implements Runnable {
             boolean rp = false;
             if (state == SPLASH) {
                 t++;
-                if (t >= 60) state = HOME;
+                if (t >= 60) goHome();
                 rp = true;
-            } else if (scanning && tick % 8 == 0) {
-                rp = true;
+            } else if (state == HOME) {
+                if (scanning && tick % 8 == 0) rp = true;
+            } else if (state == PLAY) {
+                if (ended) {
+                    ended = false;
+                    if (recs.size() > 0) play((Vid) recs.elementAt(0));
+                } else if (tick % 20 == 0) {
+                    updateTime();
+                    rp = true;
+                }
             }
             if (toastT > 0) {
                 toastT--;
@@ -152,11 +212,227 @@ class App extends Canvas implements Runnable {
         return r;
     }
 
+    // video uzunligini fonda aniqlash
+    void loadMeta() {
+        for (int i = 0; i < vids.size() && alive; i++) {
+            Vid v = (Vid) vids.elementAt(i);
+            while (alive && state == PLAY) {
+                try { Thread.sleep(400); } catch (InterruptedException e) { }
+            }
+            synchronized (lock) {
+                Player p = null;
+                try {
+                    p = Manager.createPlayer(v.path);
+                    p.realize();
+                    long d = p.getDuration();
+                    if (d > 0) v.dur = d / 1000000L;
+                    else v.dur = -1;
+                } catch (Throwable e) {
+                    v.dur = -1;
+                } finally {
+                    if (p != null) {
+                        try { p.close(); } catch (Throwable e2) { }
+                    }
+                }
+            }
+            if (state == HOME) repaint();
+        }
+    }
+
+    // ---------- ijro ----------
+    private int vh() { return w * 9 / 16; }
+
+    private void play(Vid v) {
+        stopPlayer();
+        cur = v;
+        state = PLAY;
+        full = false;
+        status = "Yuklanmoqda...";
+        curSec = 0;
+        totSec = v.dur >= 0 ? v.dur : -1;
+        rsel = 0;
+        rscroll = 0;
+        buildRecs();
+        starts++;
+        new Thread(new Starter(this, v, starts)).start();
+        repaint();
+    }
+
+    void startPlay(Vid v, int token) {
+        synchronized (lock) {
+            if (token != starts || !alive) return;
+            Player p = null;
+            try {
+                p = Manager.createPlayer(v.path);
+                p.addPlayerListener(this);
+                p.realize();
+                VideoControl c = (VideoControl) p.getControl("VideoControl");
+                if (c != null) c.initDisplayMode(VideoControl.USE_DIRECT_VIDEO, this);
+                VolumeControl vl = (VolumeControl) p.getControl("VolumeControl");
+                if (token != starts) {
+                    p.close();
+                    return;
+                }
+                player = p;
+                vc = c;
+                vol = vl;
+                applyLayout();
+                if (c != null) c.setVisible(true);
+                if (vol != null) vol.setLevel(volLevel);
+                p.prefetch();
+                p.start();
+                playing = true;
+                status = null;
+                long d = p.getDuration();
+                if (d > 0) {
+                    totSec = d / 1000000L;
+                    v.dur = totSec;
+                }
+            } catch (Throwable e) {
+                status = "Ijro xatosi: " + e.toString();
+                if (p != null && p != player) {
+                    try { p.close(); } catch (Throwable e2) { }
+                }
+            }
+        }
+        repaint();
+    }
+
+    private void applyLayout() {
+        VideoControl c = vc;
+        if (c == null) return;
+        try {
+            c.setDisplayLocation(0, 0);
+            if (full) c.setDisplaySize(w, h);
+            else c.setDisplaySize(w, vh());
+        } catch (Throwable e) { }
+    }
+
+    private void stopPlayer() {
+        Player p = player;
+        player = null;
+        vc = null;
+        vol = null;
+        playing = false;
+        ended = false;
+        if (p != null) {
+            try { p.close(); } catch (Throwable e) { }
+        }
+    }
+
+    public void playerUpdate(Player p, String event, Object data) {
+        if (PlayerListener.END_OF_MEDIA.equals(event) && p == player) ended = true;
+    }
+
+    private void updateTime() {
+        Player p = player;
+        if (p == null || !playing) return;
+        try {
+            long mt = p.getMediaTime();
+            if (mt >= 0) curSec = mt / 1000000L;
+        } catch (Throwable e) { }
+    }
+
+    private void leavePlay() {
+        stopPlayer();
+        full = false;
+        status = null;
+        state = HOME;
+        repaint();
+    }
+
+    private void togglePause() {
+        Player p = player;
+        if (p == null) return;
+        try {
+            if (playing) {
+                p.stop();
+                playing = false;
+            } else {
+                p.start();
+                playing = true;
+            }
+        } catch (Throwable e) {
+            say("Xato");
+        }
+        repaint();
+    }
+
+    private void seek(int sec) {
+        Player p = player;
+        if (p == null) return;
+        try {
+            long mt = p.getMediaTime() + sec * 1000000L;
+            if (mt < 0) mt = 0;
+            long d = p.getDuration();
+            if (d > 0 && mt > d - 500000L) mt = d - 500000L;
+            p.setMediaTime(mt);
+            curSec = mt / 1000000L;
+            say(sec > 0 ? "+10 s" : "-10 s");
+        } catch (Throwable e) {
+            say("O'tkazib bo'lmadi");
+        }
+    }
+
+    private void volume(int d) {
+        volLevel += d;
+        if (volLevel < 0) volLevel = 0;
+        if (volLevel > 100) volLevel = 100;
+        VolumeControl v = vol;
+        if (v != null) {
+            try { v.setLevel(volLevel); } catch (Throwable e) { }
+        }
+        say("Ovoz: " + volLevel);
+    }
+
+    private String firstWord(String s) {
+        int i = s.indexOf(' ');
+        return i < 0 ? s : s.substring(0, i);
+    }
+
+    private void buildRecs() {
+        recs = new Vector();
+        String w0 = firstWord(cur.title).toLowerCase();
+        for (int s = 3; s >= 0; s--) {
+            for (int i = 0; i < vids.size(); i++) {
+                Vid v = (Vid) vids.elementAt(i);
+                if (v == cur) continue;
+                int sc = 0;
+                if (w0.length() > 0 && v.title.toLowerCase().indexOf(w0) >= 0) sc += 2;
+                if (v.root.equals(cur.root)) sc += 1;
+                if (sc == s) recs.addElement(v);
+            }
+        }
+    }
+
+    // ---------- vaqt ----------
+    private static String two(long x) {
+        return x < 10 ? "0" + x : "" + x;
+    }
+
+    private static String fmtTime(long s) {
+        if (s < 0) return "--:--";
+        long m = s / 60;
+        long sec = s % 60;
+        if (m >= 60) return (m / 60) + ":" + two(m % 60) + ":" + two(sec);
+        return m + ":" + two(sec);
+    }
+
+    private String badgeText(Vid v) {
+        if (v.dur >= 0) return fmtTime(v.dur);
+        if (v.dur == -1) return v.ext;
+        return null;
+    }
+
     // ---------- chizish ----------
     protected void paint(Graphics g) {
         w = getWidth();
         h = getHeight();
         g.setClip(0, 0, w, h);
+        if (state == PLAY) {
+            paintPlay(g);
+            return;
+        }
         g.setColor(0x0F0F0F);
         g.fillRect(0, 0, w, h);
         if (state == SPLASH) paintSplash(g);
@@ -198,6 +474,34 @@ class App extends Canvas implements Runnable {
 
     private int cardH() { return 108 + 3 * fT.getHeight(); }
 
+    private void drawSoftBar(Graphics g, String left, String right) {
+        int bot = h - 22;
+        g.setColor(0x1C1C1C);
+        g.fillRect(0, bot, w, 22);
+        g.setColor(0x333333);
+        g.drawLine(0, bot, w, bot);
+        int sy = bot + (22 - fT.getHeight()) / 2;
+        g.setFont(fT);
+        g.setColor(0xFFFFFF);
+        g.drawString(left, 6, sy, Graphics.TOP | Graphics.LEFT);
+        g.drawString(right, w - 6, sy, Graphics.TOP | Graphics.RIGHT);
+    }
+
+    private void drawToast(Graphics g) {
+        if (toast == null) return;
+        int bot = h - 22;
+        g.setFont(fM);
+        int bw = fM.stringWidth(toast) + 16;
+        if (bw > w - 8) bw = w - 8;
+        int bh = fM.getHeight() + 8;
+        int bx = (w - bw) / 2;
+        int by = bot - bh - 6;
+        g.setColor(0x3A3A3A);
+        g.fillRoundRect(bx, by, bw, bh, 10, 10);
+        g.setColor(0xFFFFFF);
+        g.drawString(toast, w / 2, by + 4, Graphics.TOP | Graphics.HCENTER);
+    }
+
     private void paintHome(Graphics g) {
         int top = 30;
         int bot = h - 22;
@@ -234,32 +538,8 @@ class App extends Canvas implements Runnable {
         }
         g.setClip(0, 0, w, h);
 
-        g.setColor(0x1C1C1C);
-        g.fillRect(0, bot, w, 22);
-        g.setColor(0x333333);
-        g.drawLine(0, bot, w, bot);
-        int sy = bot + (22 - fT.getHeight()) / 2;
-        g.setFont(fT);
-        g.setColor(0xFFFFFF);
-        g.drawString("Ochish", 6, sy, Graphics.TOP | Graphics.LEFT);
-        g.drawString("Qidiruv", w - 6, sy, Graphics.TOP | Graphics.RIGHT);
-        if (n > 0) {
-            g.setColor(0xAAAAAA);
-            g.drawString((sel + 1) + "/" + n, w / 2, sy, Graphics.TOP | Graphics.HCENTER);
-        }
-
-        if (toast != null) {
-            g.setFont(fM);
-            int bw = fM.stringWidth(toast) + 16;
-            if (bw > w - 8) bw = w - 8;
-            int bh = fM.getHeight() + 8;
-            int bx = (w - bw) / 2;
-            int by = bot - bh - 6;
-            g.setColor(0x3A3A3A);
-            g.fillRoundRect(bx, by, bw, bh, 10, 10);
-            g.setColor(0xFFFFFF);
-            g.drawString(toast, w / 2, by + 4, Graphics.TOP | Graphics.HCENTER);
-        }
+        drawSoftBar(g, "Ochish", "Qidiruv");
+        drawToast(g);
     }
 
     private void drawCard(Graphics g, Vid v, boolean on, int y) {
@@ -280,18 +560,21 @@ class App extends Canvas implements Runnable {
         shade(g, v.color, tx, ty, tw, th);
         int px = tx + tw / 2;
         int py = ty + th / 2;
-        g.setColor(0x202020);
-        g.fillArc(px - 14, py - 14, 28, 28, 0, 360);
+        g.setColor(0x303030);
+        g.fillArc(px - 16, py - 16, 32, 32, 0, 360);
         g.setColor(0xFFFFFF);
-        g.fillTriangle(px - 4, py - 8, px - 4, py + 8, px + 8, py);
+        g.fillTriangle(px - 5, py - 9, px - 5, py + 9, px + 9, py);
 
+        String bt = badgeText(v);
         g.setFont(fM);
-        int bw = fM.stringWidth(v.ext) + 8;
-        int bh = fM.getHeight();
-        g.setColor(0x000000);
-        g.fillRoundRect(tx + tw - bw - 4, ty + th - bh - 4, bw, bh, 6, 6);
-        g.setColor(0xFFFFFF);
-        g.drawString(v.ext, tx + tw - bw, ty + th - bh - 4, Graphics.TOP | Graphics.LEFT);
+        if (bt != null) {
+            int bw = fM.stringWidth(bt) + 8;
+            int bh = fM.getHeight();
+            g.setColor(0x000000);
+            g.fillRoundRect(tx + tw - bw - 4, ty + th - bh - 4, bw, bh, 6, 6);
+            g.setColor(0xFFFFFF);
+            g.drawString(bt, tx + tw - bw, ty + th - bh - 4, Graphics.TOP | Graphics.LEFT);
+        }
 
         String[] ls = wrap(v.title, fT, tw - 4, 2);
         int fh = fT.getHeight();
@@ -305,13 +588,108 @@ class App extends Canvas implements Runnable {
         g.drawString(v.root, tx + 2, yy + 2 * fh, Graphics.TOP | Graphics.LEFT);
     }
 
+    private int listTop() {
+        return vh() + 5 + fM.getHeight() + 2 * fT.getHeight() + 2 + fM.getHeight() + 2;
+    }
+
+    private void paintPlay(Graphics g) {
+        int vh = vh();
+        int areaH = full ? h : vh;
+        if (status != null) {
+            g.setClip(0, 0, w, areaH);
+            g.setColor(0x000000);
+            g.fillRect(0, 0, w, areaH);
+            String[] ls = wrap(status, fM, w - 16, 5);
+            g.setFont(fM);
+            g.setColor(0xFFFFFF);
+            for (int i = 0; i < ls.length; i++) {
+                g.drawString(ls[i], w / 2, areaH / 2 - 20 + i * fM.getHeight(), Graphics.TOP | Graphics.HCENTER);
+            }
+        }
+        if (full) {
+            g.setClip(0, 0, w, h);
+            return;
+        }
+        g.setClip(0, vh, w, h - vh);
+        g.setColor(0x0F0F0F);
+        g.fillRect(0, vh, w, h - vh);
+
+        int pw = 0;
+        if (totSec > 0) pw = (int) (curSec * w / totSec);
+        if (pw > w) pw = w;
+        g.setColor(0x4D4D4D);
+        g.fillRect(0, vh, w, 3);
+        g.setColor(0xFF0033);
+        g.fillRect(0, vh, pw, 3);
+
+        int y = vh + 5;
+        g.setFont(fM);
+        g.setColor(0xAAAAAA);
+        g.drawString(fmtTime(curSec) + " / " + (totSec >= 0 ? fmtTime(totSec) : "--:--"), 6, y, Graphics.TOP | Graphics.LEFT);
+        if (!playing && status == null) {
+            g.setColor(0xFFFFFF);
+            g.drawString("Pauza", w - 6, y, Graphics.TOP | Graphics.RIGHT);
+        }
+        y += fM.getHeight();
+        String[] tl = wrap(cur.title, fT, w - 16, 2);
+        g.setFont(fT);
+        g.setColor(0xFFFFFF);
+        g.drawString(tl[0], 6, y, Graphics.TOP | Graphics.LEFT);
+        g.drawString(tl[1], 6, y + fT.getHeight(), Graphics.TOP | Graphics.LEFT);
+        y += 2 * fT.getHeight() + 2;
+        g.setFont(fM);
+        g.setColor(0xAAAAAA);
+        g.drawString("Tavsiya etilganlar", 6, y, Graphics.TOP | Graphics.LEFT);
+
+        int top = listTop();
+        int bot = h - 22;
+        g.setClip(0, top, w, bot - top);
+        int rh = 44;
+        for (int i = 0; i < recs.size(); i++) {
+            int ry = top - rscroll + i * rh;
+            if (ry + rh < top || ry > bot) continue;
+            drawRow(g, (Vid) recs.elementAt(i), i == rsel, ry, rh);
+        }
+        g.setClip(0, vh, w, h - vh);
+        drawSoftBar(g, "Ochish", "Orqaga");
+        drawToast(g);
+        g.setClip(0, 0, w, h);
+    }
+
+    private void drawRow(Graphics g, Vid v, boolean on, int y, int rh) {
+        int cx = 3;
+        int cw = w - 6;
+        if (on) {
+            g.setColor(0x272727);
+            g.fillRoundRect(cx, y, cw, rh - 2, 8, 8);
+            g.setColor(0x3EA6FF);
+            g.drawRoundRect(cx, y, cw, rh - 2, 8, 8);
+        }
+        int tx = 8;
+        int ty = y + 4;
+        int tw = 64;
+        int th = 36;
+        shade(g, v.color, tx, ty, tw, th);
+        g.setColor(0xFFFFFF);
+        g.fillTriangle(tx + tw / 2 - 4, ty + th / 2 - 6, tx + tw / 2 - 4, ty + th / 2 + 6, tx + tw / 2 + 6, ty + th / 2);
+        int nx = tx + tw + 6;
+        String[] ls = wrap(v.title, fT, w - nx - 6, 1);
+        g.setFont(fT);
+        g.setColor(0xFFFFFF);
+        g.drawString(ls[0], nx, ty, Graphics.TOP | Graphics.LEFT);
+        g.setFont(fM);
+        g.setColor(0xAAAAAA);
+        String meta = (v.dur >= 0 ? fmtTime(v.dur) + "  " : "") + v.root;
+        g.drawString(meta, nx, ty + fT.getHeight(), Graphics.TOP | Graphics.LEFT);
+    }
+
     private void shade(Graphics g, int col, int x, int y, int wd, int ht) {
         int r = (col >> 16) & 255;
         int gg = (col >> 8) & 255;
         int b = col & 255;
         int bands = 10;
         for (int i = 0; i < bands; i++) {
-            int p = i * 80 / (bands - 1);
+            int p = i * 45 / (bands - 1);
             int rr = (r * (100 - p) + 16 * p) / 100;
             int g2 = (gg * (100 - p) + 16 * p) / 100;
             int bb = (b * (100 - p) + 16 * p) / 100;
@@ -372,14 +750,26 @@ class App extends Canvas implements Runnable {
         if (scroll < 0) scroll = 0;
     }
 
+    private void ensureRecVisible() {
+        int rh = 44;
+        int viewH = (h - 22) - listTop();
+        int yt = rsel * rh;
+        if (yt < rscroll) rscroll = yt;
+        if (yt + rh > rscroll + viewH) rscroll = yt + rh - viewH;
+        if (rscroll < 0) rscroll = 0;
+    }
+
     private void handleKey(int k) {
         if (state == SPLASH) {
-            state = HOME;
-            repaint();
+            goHome();
             return;
         }
         int ga = 0;
         try { ga = getGameAction(k); } catch (Exception e) { }
+        if (state == PLAY) {
+            handlePlayKey(k, ga);
+            return;
+        }
         boolean up = (k == -1 || ga == UP || k == KEY_NUM2);
         boolean down = (k == -2 || ga == DOWN || k == KEY_NUM8);
         boolean ok = (k == -5 || k == -6 || ga == FIRE || k == KEY_NUM5);
@@ -394,9 +784,67 @@ class App extends Canvas implements Runnable {
             ensureVisible();
             repaint();
         } else if (ok && n > 0) {
-            say("Ijro 3-bosqichda");
+            play((Vid) vids.elementAt(sel));
         } else if (right) {
-            say("Qidiruv 4-bosqichda");
+            say("Qidiruv keyingi bosqichda");
         }
     }
-}           
+
+    private void handlePlayKey(int k, int ga) {
+        if (k == KEY_POUND) {
+            full = !full;
+            applyLayout();
+            repaint();
+            return;
+        }
+        if (k == KEY_STAR) {
+            if (playing) {
+                togglePause();
+                say("To'xtadi. * - bosh oyna");
+            } else {
+                leavePlay();
+            }
+            return;
+        }
+        if (k == -7) {
+            leavePlay();
+            return;
+        }
+        if (k == -6) {
+            if (recs.size() > 0) play((Vid) recs.elementAt(rsel));
+            return;
+        }
+        if (k == KEY_NUM1) {
+            volume(-10);
+            return;
+        }
+        if (k == KEY_NUM3) {
+            volume(10);
+            return;
+        }
+        if (k == -3 || ga == LEFT || k == KEY_NUM4) {
+            seek(-10);
+            return;
+        }
+        if (k == -4 || ga == RIGHT || k == KEY_NUM6) {
+            seek(10);
+            return;
+        }
+        if (k == -5 || ga == FIRE || k == KEY_NUM5) {
+            togglePause();
+            return;
+        }
+        if (full) return;
+        int n = recs.size();
+        if (n == 0) return;
+        if (k == -1 || ga == UP || k == KEY_NUM2) {
+            rsel = (rsel + n - 1) % n;
+            ensureRecVisible();
+            repaint();
+        } else if (k == -2 || ga == DOWN || k == KEY_NUM8) {
+            rsel = (rsel + 1) % n;
+            ensureRecVisible();
+            repaint();
+        }
+    }
+}
