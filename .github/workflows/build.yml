@@ -20,18 +20,17 @@ jobs:
           curl -fsSL -o libs/cldc.jar $M/org/microemu/microemu-cldc/2.0.4/microemu-cldc-2.0.4.jar
           curl -fsSL -o libs/midp.jar $M/org/microemu/microemu-midp/2.0.4/microemu-midp-2.0.4.jar
           curl -fsSL -o libs/jsr75.jar $M/org/microemu/microemu-jsr-75/2.0.4/microemu-jsr-75-2.0.4.jar
+          curl -fsSL -o libs/jsr135.jar $M/org/microemu/microemu-jsr-135/2.0.4/microemu-jsr-135-2.0.4.jar
           curl -fsSL -o libs/proguard.jar $M/net/sf/proguard/proguard-base/6.0.3/proguard-base-6.0.3.jar
       - name: Yigish
         run: |
           mkdir classes
-          CP=libs/cldc.jar:libs/midp.jar:libs/jsr75.jar
+          CP=$(ls libs/*.jar | grep -v proguard | paste -sd: -)
           javac -source 1.3 -target 1.3 -Xlint:-options -bootclasspath $JAVA_HOME/jre/lib/rt.jar:$CP -d classes *.java
-          cat > pg.pro <<'EOF'
-          -injars classes
-          -outjars pre.jar
-          -libraryjars libs/cldc.jar
-          -libraryjars libs/midp.jar
-          -libraryjars libs/jsr75.jar
+          echo "-injars classes" > pg.pro
+          echo "-outjars pre.jar" >> pg.pro
+          for j in $(ls libs/*.jar | grep -v proguard); do echo "-libraryjars $j" >> pg.pro; done
+          cat >> pg.pro <<'EOF'
           -libraryjars <java.home>/lib/rt.jar
           -microedition
           -dontobfuscate
@@ -51,7 +50,7 @@ jobs:
           MIDlet-1: YouTube,,YT
           MIDlet-Name: YouTube Offline
           MIDlet-Vendor: Men
-          MIDlet-Version: 1.1.0
+          MIDlet-Version: 1.2.0
           MicroEdition-Configuration: CLDC-1.1
           MicroEdition-Profile: MIDP-2.0
           EOF
