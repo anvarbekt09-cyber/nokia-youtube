@@ -449,7 +449,6 @@ class App extends Canvas implements Runnable, PlayerListener {
         } catch (Throwable e) { }
         return null;
     }
-
     private void loadMeta(Vid v) {
         if (state != HOME || !alive) return;
         if (v.stage == 0) {
@@ -1290,3 +1289,4 @@ class App extends Canvas implements Runnable, PlayerListener {
             repaint();
         }
     }
+}
