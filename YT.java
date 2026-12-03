@@ -15,12 +15,22 @@ public class YT extends MIDlet {
     private App app;
 
     protected void startApp() {
-        if (app == null) app = new App(this);
+        if (app == null) {
+            app = new App(this);
+        }
         Display.getDisplay(this).setCurrent(app);
     }
-    protected void pauseApp() { }
+
+    protected void pauseApp() {
+        if (app != null) {
+            app.onPauseMidlet();
+        }
+    }
+
     protected void destroyApp(boolean u) {
-        if (app != null) app.stop();
+        if (app != null) {
+            app.stop();
+        }
     }
 
     int openNative(String url) {
@@ -32,8 +42,12 @@ public class YT extends MIDlet {
     }
 
     void quit() {
-        destroyApp(true);
-        notifyDestroyed();
+        try {
+            destroyApp(true);
+        } catch (Throwable e) { }
+        try {
+            notifyDestroyed();
+        } catch (Throwable e) { }
     }
 }
 
@@ -76,9 +90,11 @@ class App extends Canvas implements Runnable, PlayerListener {
     private static final int SPLASH = 0;
     private static final int HOME = 1;
     private static final int PLAY = 2;
-    // true: katta (#) rejimda CHAP tugma = oldinga, O'NG tugma = orqaga. Teskari bo'lsa false qiling.
     private static final boolean LEFT_IS_FORWARD = true;
-    private static final int[] PAL = { 0xE74C3C, 0x9B59B6, 0x3498DB, 0x1ABC9C, 0xF39C12, 0x7F8C8D, 0x5D6D7E, 0x2ECC71 };
+    private static final int[] PAL = {
+        0xE74C3C, 0x9B59B6, 0x3498DB, 0x1ABC9C,
+        0xF39C12, 0x7F8C8D, 0x5D6D7E, 0x2ECC71
+    };
 
     private YT midlet;
     private volatile int state = SPLASH;
@@ -118,7 +134,7 @@ class App extends Canvas implements Runnable, PlayerListener {
     private volatile int starts = 0;
     private volatile int seekDir = 0;
     private int seekTick = 0;
-    private Object lock = new Object();
+    private final Object lock = new Object();
     private Vector recs = new Vector();
     private int rsel = 0;
     private int rscroll = 0;
@@ -131,13 +147,33 @@ class App extends Canvas implements Runnable, PlayerListener {
     App(YT m) {
         midlet = m;
         setFullScreenMode(true);
-        w = getWidth();
-        h = getHeight();
+        w = Math.max(1, getWidth());
+        h = Math.max(1, getHeight());
         new Thread(this).start();
+    }
+
+    protected void sizeChanged(int nw, int nh) {
+        if (nw > 0 && nh > 0) {
+            w = nw;
+            h = nh;
+            if (state == PLAY) {
+                clearVideo = true;
+                applyLayout();
+            }
+            repaint();
+        }
+    }
+
+    void onPauseMidlet() {
+        seekDir = 0;
+        if (state == PLAY && playing) {
+            togglePause();
+        }
     }
 
     void stop() {
         alive = false;
+        starts++;
         stopPlayer();
     }
 
@@ -157,7 +193,9 @@ class App extends Canvas implements Runnable, PlayerListener {
         scanning = true;
         denied = false;
         err = null;
-        vids.removeAllElements();
+        synchronized (vids) {
+            vids.removeAllElements();
+        }
         done.removeAllElements();
         thumbQ.removeAllElements();
         sel = 0;
@@ -168,12 +206,20 @@ class App extends Canvas implements Runnable, PlayerListener {
 
     public void run() {
         while (alive) {
-            try { Thread.sleep(50); } catch (InterruptedException e) { }
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) { }
+            if (!alive) break;
+
             tick++;
             boolean rp = false;
+
             if (state == SPLASH) {
                 t++;
-                if (t >= 60) goHome();
+                if (t >= 60) {
+                    goHome();
+                    continue;
+                }
                 rp = true;
             } else if (state == HOME) {
                 if (scanning && tick % 8 == 0) rp = true;
@@ -187,18 +233,28 @@ class App extends Canvas implements Runnable, PlayerListener {
                 }
                 if (ended) {
                     ended = false;
-                    if (recs.size() > 0) play((Vid) recs.elementAt(0));
+                    Vid nextV = null;
+                    if (recs.size() > 0) {
+                        int idx = (rsel >= 0 && rsel < recs.size()) ? rsel : 0;
+                        nextV = (Vid) recs.elementAt(idx);
+                    }
+                    if (nextV != null) {
+                        play(nextV);
+                        continue;
+                    }
                 } else if (tick % 20 == 0) {
                     updateTime();
                     rp = true;
                 }
             }
+
             if (toastT > 0) {
                 toastT--;
                 if (toastT == 0) toast = null;
                 rp = true;
             }
-            if (rp) repaint();
+
+            if (rp && alive) repaint();
         }
     }
 
@@ -206,14 +262,14 @@ class App extends Canvas implements Runnable, PlayerListener {
     void scan() {
         try {
             String[] props = { "fileconn.dir.videos", "fileconn.dir.memorycard.videos" };
-            for (int i = 0; i < props.length && alive; i++) {
+            for (int i = 0; i < props.length && alive && vids.size() < 150; i++) {
                 String u = null;
                 try { u = System.getProperty(props[i]); } catch (Throwable e) { }
                 if (u != null && u.length() > 0) walk(u, rootOf(u), 0);
             }
-            if (alive) {
+            if (alive && vids.size() < 150) {
                 Enumeration roots = FileSystemRegistry.listRoots();
-                while (roots.hasMoreElements() && alive) {
+                while (roots != null && roots.hasMoreElements() && alive && vids.size() < 150) {
                     String r = (String) roots.nextElement();
                     walk("file:///" + r, r, 0);
                 }
@@ -222,10 +278,11 @@ class App extends Canvas implements Runnable, PlayerListener {
             denied = true;
         } catch (Throwable e) {
             err = "Xato: " + e.toString();
+        } finally {
+            scanning = false;
+            scanBusy = false;
         }
-        scanning = false;
-        scanBusy = false;
-        repaint();
+        if (alive) repaint();
     }
 
     private void walk(String url, String root, int depth) {
@@ -236,17 +293,21 @@ class App extends Canvas implements Runnable, PlayerListener {
             if (key.equals((String) done.elementAt(i))) return;
         }
         done.addElement(key);
+
         FileConnection fc = null;
         Vector dirs = new Vector();
         try {
             fc = (FileConnection) Connector.open(url, Connector.READ);
+            if (!fc.exists()) return;
             Enumeration en = fc.list();
-            while (en.hasMoreElements()) {
+            while (en != null && en.hasMoreElements() && alive) {
                 String n = (String) en.nextElement();
+                if (n == null || n.length() == 0) continue;
                 if (n.endsWith("/")) {
                     if (!skipDir(n)) dirs.addElement(n);
                 } else {
                     addIfVideo(url, n, root);
+                    if (vids.size() >= 150) break;
                 }
             }
         } catch (SecurityException e) {
@@ -258,7 +319,8 @@ class App extends Canvas implements Runnable, PlayerListener {
                 try { fc.close(); } catch (Throwable e2) { }
             }
         }
-        for (int i = 0; i < dirs.size(); i++) {
+
+        for (int i = 0; i < dirs.size() && alive && vids.size() < 150; i++) {
             walk(url + (String) dirs.elementAt(i), root, depth + 1);
         }
     }
@@ -269,7 +331,12 @@ class App extends Canvas implements Runnable, PlayerListener {
         if (l.length() == 0) return true;
         char c = l.charAt(0);
         if (c == '.' || c == '_') return true;
-        String[] bad = { "graphics", "tones", "images", "photos", "pictures", "music", "sounds", "recordings", "system", "private", "themes", "predefgraphics", "predeftones", "screensavers", "wallpapers", "audio" };
+        String[] bad = {
+            "graphics", "tones", "images", "photos", "pictures",
+            "music", "sounds", "recordings", "system", "private",
+            "themes", "predefgraphics", "predeftones", "screensavers",
+            "wallpapers", "audio"
+        };
         for (int i = 0; i < bad.length; i++) {
             if (l.equals(bad[i])) return true;
         }
@@ -282,21 +349,24 @@ class App extends Canvas implements Runnable, PlayerListener {
         if (l.endsWith(".3gp")) ext = "3GP";
         else if (l.endsWith(".mp4")) ext = "MP4";
         else if (l.endsWith(".3g2")) ext = "3G2";
-        if (ext == null) return;
+        if (ext == null || n.length() <= 4) return;
+
         String path = url + n;
-        for (int i = 0; i < vids.size(); i++) {
-            if (path.equals(((Vid) vids.elementAt(i)).path)) return;
+        synchronized (vids) {
+            for (int i = 0; i < vids.size(); i++) {
+                if (path.equals(((Vid) vids.elementAt(i)).path)) return;
+            }
+            Vid v = new Vid();
+            v.path = path;
+            String base = n.substring(0, n.length() - 4);
+            v.title = base.replace('_', ' ');
+            v.root = rootName(root);
+            v.ext = ext;
+            int s = 0;
+            for (int i = 0; i < base.length(); i++) s += base.charAt(i);
+            v.color = PAL[s % PAL.length];
+            vids.addElement(v);
         }
-        Vid v = new Vid();
-        v.path = path;
-        String base = n.substring(0, n.length() - 4);
-        v.title = base.replace('_', ' ');
-        v.root = rootName(root);
-        v.ext = ext;
-        int s = 0;
-        for (int i = 0; i < base.length(); i++) s += base.charAt(i);
-        v.color = PAL[s % PAL.length];
-        vids.addElement(v);
     }
 
     private String rootOf(String url) {
@@ -308,6 +378,7 @@ class App extends Canvas implements Runnable, PlayerListener {
     }
 
     private String rootName(String r) {
+        if (r == null) return "";
         String l = r.toLowerCase();
         if (l.startsWith("c:")) return "Telefon";
         if (l.startsWith("e:")) return "SD karta";
@@ -318,31 +389,39 @@ class App extends Canvas implements Runnable, PlayerListener {
     void metaLoop() {
         while (alive) {
             Vid v = null;
-            if (state == HOME && !scanning && !metaDenied) v = nextMeta();
+            if (state == HOME && !scanning && !metaDenied) {
+                v = nextMeta();
+            }
             if (v == null) {
                 try { Thread.sleep(400); } catch (InterruptedException e) { }
                 continue;
             }
             loadMeta(v);
-            if (state == HOME) repaint();
+            if (state == HOME && alive) repaint();
         }
     }
 
     private Vid pick(int i, int stage) {
-        if (i < 0 || i >= vids.size()) return null;
-        Vid v = (Vid) vids.elementAt(i);
-        if (v.stage != stage) return null;
-        if (stage == 1 && v.thumb != null) return null;
-        return v;
+        synchronized (vids) {
+            if (i < 0 || i >= vids.size()) return null;
+            Vid v = (Vid) vids.elementAt(i);
+            if (v.stage != stage) return null;
+            if (stage == 1 && v.thumb != null) return null;
+            return v;
+        }
     }
 
     private Vid nextMeta() {
         try {
-            int n = vids.size();
+            int n;
+            synchronized (vids) {
+                n = vids.size();
+            }
             if (n == 0) return null;
             int s = sel;
             if (s >= n) s = n - 1;
             if (s < 0) s = 0;
+
             for (int d = 0; d <= 3; d++) {
                 Vid v = pick(s + d, 0);
                 if (v != null) return v;
@@ -372,32 +451,30 @@ class App extends Canvas implements Runnable, PlayerListener {
     }
 
     private void loadMeta(Vid v) {
-        synchronized (lock) {
-            if (state != HOME) return;
-            if (v.stage == 0) {
-                Player p = null;
-                try {
-                    p = Manager.createPlayer(v.path);
-                    p.realize();
-                    long d = p.getDuration();
-                    v.dur = d > 0 ? d / 1000000L : -1;
-                } catch (SecurityException e) {
-                    metaDenied = true;
-                    return;
-                } catch (Throwable e) {
-                    v.dur = -1;
-                } finally {
-                    if (p != null) {
-                        try { p.close(); } catch (Throwable e2) { }
-                    }
-                }
-                v.stage = 1;
+        if (state != HOME || !alive) return;
+        if (v.stage == 0) {
+            Player p = null;
+            try {
+                p = Manager.createPlayer(v.path);
+                p.realize();
+                long d = p.getDuration();
+                v.dur = d > 0 ? d / 1000000L : -1;
+            } catch (SecurityException e) {
+                metaDenied = true;
                 return;
+            } catch (Throwable e) {
+                v.dur = -1;
+            } finally {
+                if (p != null) {
+                    try { p.close(); } catch (Throwable e2) { }
+                }
             }
-            if (v.stage == 1) {
-                v.stage = 2;
-                if (snapState >= 0) makeThumb(v);
-            }
+            v.stage = 1;
+            return;
+        }
+        if (v.stage == 1 && state == HOME && alive) {
+            v.stage = 2;
+            if (snapState >= 0) makeThumb(v);
         }
     }
 
@@ -415,14 +492,18 @@ class App extends Canvas implements Runnable, PlayerListener {
             c.initDisplayMode(VideoControl.USE_DIRECT_VIDEO, this);
             c.setVisible(false);
             VolumeControl vl = (VolumeControl) p.getControl("VolumeControl");
-            if (vl != null) vl.setLevel(0);
+            if (vl != null) {
+                try { vl.setMute(true); } catch (Throwable eM) {
+                    try { vl.setLevel(0); } catch (Throwable eL) { }
+                }
+            }
             p.prefetch();
             try {
                 long d = p.getDuration();
                 if (d > 0) p.setMediaTime(d / 5);
             } catch (Throwable e0) { }
             p.start();
-            try { Thread.sleep(450); } catch (InterruptedException e1) { }
+            try { Thread.sleep(350); } catch (InterruptedException e1) { }
             byte[] raw = c.getSnapshot(null);
             if (raw == null || raw.length == 0) {
                 snapFail++;
@@ -437,7 +518,7 @@ class App extends Canvas implements Runnable, PlayerListener {
                 Vid o = (Vid) thumbQ.elementAt(0);
                 thumbQ.removeElementAt(0);
                 o.thumb = null;
-                o.stage = 1;
+                if (o.stage == 2) o.stage = 1;
             }
         } catch (Throwable e) {
             snapFail++;
@@ -453,6 +534,7 @@ class App extends Canvas implements Runnable, PlayerListener {
     private Image scaleImg(Image src, int maxW, int maxH) {
         int sw = src.getWidth();
         int sh = src.getHeight();
+        if (sw <= 0 || sh <= 0) return src;
         int dw = maxW;
         int dh = sh * maxW / sw;
         if (dh > maxH) {
@@ -476,9 +558,10 @@ class App extends Canvas implements Runnable, PlayerListener {
     }
 
     // ---------- ijro ----------
-    private int vh() { return w * 9 / 16; }
+    private int vh() { return Math.max(40, w * 9 / 16); }
 
     private void play(Vid v) {
+        if (v == null) return;
         seekDir = 0;
         stopPlayer();
         cur = v;
@@ -498,7 +581,7 @@ class App extends Canvas implements Runnable, PlayerListener {
 
     void startPlay(Vid v, int token) {
         synchronized (lock) {
-            if (token != starts || !alive) return;
+            if (token != starts || !alive || state != PLAY) return;
             Player p = null;
             try {
                 p = Manager.createPlayer(v.path);
@@ -507,20 +590,29 @@ class App extends Canvas implements Runnable, PlayerListener {
                 VideoControl c = (VideoControl) p.getControl("VideoControl");
                 if (c != null) c.initDisplayMode(VideoControl.USE_DIRECT_VIDEO, this);
                 VolumeControl vl = (VolumeControl) p.getControl("VolumeControl");
-                if (token != starts) {
+
+                if (token != starts || !alive || state != PLAY) {
                     p.close();
                     return;
                 }
+
                 player = p;
                 vc = c;
                 vol = vl;
                 p.prefetch();
+
+                if (token != starts || !alive || state != PLAY) {
+                    stopPlayer();
+                    return;
+                }
+
                 applyLayout();
                 if (c != null) c.setVisible(true);
-                if (vol != null) vol.setLevel(volLevel);
+                if (vl != null) vl.setLevel(volLevel);
                 p.start();
                 playing = true;
                 status = null;
+                clearVideo = false;
                 long d = p.getDuration();
                 if (d > 0) {
                     totSec = d / 1000000L;
@@ -528,12 +620,13 @@ class App extends Canvas implements Runnable, PlayerListener {
                 }
             } catch (Throwable e) {
                 status = "Ijro xatosi: " + e.toString();
+                playing = false;
                 if (p != null && p != player) {
                     try { p.close(); } catch (Throwable e2) { }
                 }
             }
         }
-        repaint();
+        if (alive) repaint();
     }
 
     private void applyLayout() {
@@ -557,6 +650,8 @@ class App extends Canvas implements Runnable, PlayerListener {
                     dw = sw * ah / sh;
                 }
             }
+            if (dw < 1) dw = 1;
+            if (dh < 1) dh = 1;
             c.setDisplaySize(dw, dh);
             c.setDisplayLocation((aw - dw) / 2, (ah - dh) / 2);
         } catch (Throwable e) { }
@@ -564,18 +659,26 @@ class App extends Canvas implements Runnable, PlayerListener {
 
     private void stopPlayer() {
         Player p = player;
+        VideoControl c = vc;
         player = null;
         vc = null;
         vol = null;
         playing = false;
         ended = false;
+        if (c != null) {
+            try { c.setVisible(false); } catch (Throwable e) { }
+        }
         if (p != null) {
+            try { p.stop(); } catch (Throwable e) { }
             try { p.close(); } catch (Throwable e) { }
         }
     }
 
     public void playerUpdate(Player p, String event, Object data) {
-        if (PlayerListener.END_OF_MEDIA.equals(event) && p == player) ended = true;
+        if (PlayerListener.END_OF_MEDIA.equals(event) && p == player) {
+            playing = false;
+            ended = true;
+        }
     }
 
     private void updateTime() {
@@ -589,11 +692,15 @@ class App extends Canvas implements Runnable, PlayerListener {
 
     private void leavePlay() {
         seekDir = 0;
+        starts++;
         stopPlayer();
         full = false;
         status = null;
         if (cur != null) {
-            int i = vids.indexOf(cur);
+            int i;
+            synchronized (vids) {
+                i = vids.indexOf(cur);
+            }
             if (i >= 0) {
                 sel = i;
                 ensureVisible();
@@ -657,14 +764,12 @@ class App extends Canvas implements Runnable, PlayerListener {
     private void openNative() {
         Vid v = cur;
         if (v == null) return;
+        if (playing) togglePause();
         int r = midlet.openNative(v.path);
         if (r == 0) {
             say("Telefon pleyeri ochilmadi");
-        } else if (r == 2) {
-            stopPlayer();
-            midlet.quit();
         } else {
-            if (playing) togglePause();
+            say("Tashqi pleyerga yuborildi");
         }
     }
 
@@ -680,21 +785,25 @@ class App extends Canvas implements Runnable, PlayerListener {
     }
 
     private String firstWord(String s) {
+        if (s == null) return "";
         int i = s.indexOf(' ');
         return i < 0 ? s : s.substring(0, i);
     }
 
     private void buildRecs() {
         recs = new Vector();
+        if (cur == null) return;
         String w0 = firstWord(cur.title).toLowerCase();
-        for (int s = 3; s >= 0; s--) {
-            for (int i = 0; i < vids.size(); i++) {
-                Vid v = (Vid) vids.elementAt(i);
-                if (v == cur) continue;
-                int sc = 0;
-                if (w0.length() > 0 && v.title.toLowerCase().indexOf(w0) >= 0) sc += 2;
-                if (v.root.equals(cur.root)) sc += 1;
-                if (sc == s) recs.addElement(v);
+        synchronized (vids) {
+            for (int s = 3; s >= 0; s--) {
+                for (int i = 0; i < vids.size(); i++) {
+                    Vid v = (Vid) vids.elementAt(i);
+                    if (v == cur) continue;
+                    int sc = 0;
+                    if (w0.length() > 0 && v.title.toLowerCase().indexOf(w0) >= 0) sc += 2;
+                    if (v.root != null && v.root.equals(cur.root)) sc += 1;
+                    if (sc == s) recs.addElement(v);
+                }
             }
         }
     }
@@ -720,8 +829,8 @@ class App extends Canvas implements Runnable, PlayerListener {
 
     // ---------- chizish ----------
     protected void paint(Graphics g) {
-        w = getWidth();
-        h = getHeight();
+        w = Math.max(1, getWidth());
+        h = Math.max(1, getHeight());
         g.setClip(0, 0, w, h);
         if (state == PLAY) {
             paintPlay(g);
@@ -809,8 +918,11 @@ class App extends Canvas implements Runnable, PlayerListener {
         g.setColor(0x2A2A2A);
         g.drawLine(0, top - 1, w, top - 1);
 
-        int n = vids.size();
-        g.setClip(0, top, w, bot - top);
+        int n;
+        synchronized (vids) {
+            n = vids.size();
+        }
+        g.setClip(0, top, w, Math.max(0, bot - top));
         if (n == 0) {
             String msg;
             if (scanning) msg = "Videolar qidirilmoqda...";
@@ -825,10 +937,12 @@ class App extends Canvas implements Runnable, PlayerListener {
             }
         } else {
             int ch = cardH();
-            for (int i = 0; i < n; i++) {
-                int y = top - scroll + i * ch;
-                if (y + ch < top || y > bot) continue;
-                drawCard(g, (Vid) vids.elementAt(i), i == sel, y);
+            synchronized (vids) {
+                for (int i = 0; i < vids.size(); i++) {
+                    int y = top - scroll + i * ch;
+                    if (y + ch < top || y > bot) continue;
+                    drawCard(g, (Vid) vids.elementAt(i), i == sel, y);
+                }
             }
         }
         g.setClip(0, 0, w, h);
@@ -860,7 +974,7 @@ class App extends Canvas implements Runnable, PlayerListener {
         } else {
             g.setColor(v.color);
             g.fillRect(tx, ty, tw, th);
-            String ini = v.title.length() > 0 ? v.title.substring(0, 1).toUpperCase() : "?";
+            String ini = (v.title != null && v.title.length() > 0) ? v.title.substring(0, 1).toUpperCase() : "?";
             g.setFont(fLogo);
             g.setColor(0xFFFFFF);
             g.drawString(ini, tx + 8, ty + 4, Graphics.TOP | Graphics.LEFT);
@@ -883,7 +997,7 @@ class App extends Canvas implements Runnable, PlayerListener {
             g.drawString(bt, tx + tw - bw, ty + th - bh - 4, Graphics.TOP | Graphics.LEFT);
         }
 
-        String[] ls = wrap(v.title, fT, tw - 4, 2);
+        String[] ls = wrap(v.title != null ? v.title : "", fT, tw - 4, 2);
         int fh = fT.getHeight();
         int yy = ty + th + 4;
         g.setFont(fT);
@@ -892,7 +1006,7 @@ class App extends Canvas implements Runnable, PlayerListener {
         g.drawString(ls[1], tx + 2, yy + fh, Graphics.TOP | Graphics.LEFT);
         g.setFont(fM);
         g.setColor(0xAAAAAA);
-        g.drawString(v.root, tx + 2, yy + 2 * fh, Graphics.TOP | Graphics.LEFT);
+        g.drawString(v.root != null ? v.root : "", tx + 2, yy + 2 * fh, Graphics.TOP | Graphics.LEFT);
     }
 
     private int listTop() {
@@ -921,7 +1035,7 @@ class App extends Canvas implements Runnable, PlayerListener {
             drawToast(g);
             return;
         }
-        g.setClip(0, vh, w, h - vh);
+        g.setClip(0, vh, w, Math.max(0, h - vh));
         g.setColor(0x0F0F0F);
         g.fillRect(0, vh, w, h - vh);
 
@@ -942,7 +1056,7 @@ class App extends Canvas implements Runnable, PlayerListener {
             g.drawString("Pauza", w - 6, y, Graphics.TOP | Graphics.RIGHT);
         }
         y += fM.getHeight();
-        String[] tl = wrap(cur.title, fT, w - 16, 2);
+        String[] tl = wrap(cur != null && cur.title != null ? cur.title : "", fT, w - 16, 2);
         g.setFont(fT);
         g.setColor(0xFFFFFF);
         g.drawString(tl[0], 6, y, Graphics.TOP | Graphics.LEFT);
@@ -954,14 +1068,14 @@ class App extends Canvas implements Runnable, PlayerListener {
 
         int top = listTop();
         int bot = h - 22;
-        g.setClip(0, top, w, bot - top);
+        g.setClip(0, top, w, Math.max(0, bot - top));
         int rh = 44;
         for (int i = 0; i < recs.size(); i++) {
             int ry = top - rscroll + i * rh;
             if (ry + rh < top || ry > bot) continue;
             drawRow(g, (Vid) recs.elementAt(i), i == rsel, ry, rh);
         }
-        g.setClip(0, vh, w, h - vh);
+        g.setClip(0, vh, w, Math.max(0, h - vh));
         drawSoftBar(g, "Ochish", "Orqaga");
         drawToast(g);
         g.setClip(0, 0, w, h);
@@ -985,18 +1099,19 @@ class App extends Canvas implements Runnable, PlayerListener {
         g.setColor(0xFFFFFF);
         g.fillTriangle(tx + tw / 2 - 4, ty + th / 2 - 6, tx + tw / 2 - 4, ty + th / 2 + 6, tx + tw / 2 + 6, ty + th / 2);
         int nx = tx + tw + 6;
-        String[] ls = wrap(v.title, fT, w - nx - 6, 1);
+        String[] ls = wrap(v.title != null ? v.title : "", fT, Math.max(10, w - nx - 6), 1);
         g.setFont(fT);
         g.setColor(0xFFFFFF);
         g.drawString(ls[0], nx, ty, Graphics.TOP | Graphics.LEFT);
         g.setFont(fM);
         g.setColor(0xAAAAAA);
-        String meta = (v.dur >= 0 ? fmtTime(v.dur) + "  " : "") + v.root;
+        String meta = (v.dur >= 0 ? fmtTime(v.dur) + "  " : "") + (v.root != null ? v.root : "");
         g.drawString(meta, nx, ty + fT.getHeight(), Graphics.TOP | Graphics.LEFT);
     }
 
     private String[] wrap(String s, Font f, int maxW, int lines) {
         String[] out = new String[lines];
+        if (s == null) s = "";
         int n = s.length();
         int i = 0;
         for (int line = 0; line < lines; line++) {
@@ -1050,7 +1165,7 @@ class App extends Canvas implements Runnable, PlayerListener {
 
     private void ensureVisible() {
         int ch = cardH();
-        int viewH = h - 22 - 30;
+        int viewH = Math.max(1, h - 22 - 30);
         int yt = sel * ch;
         if (yt < scroll) scroll = yt;
         if (yt + ch > scroll + viewH) scroll = yt + ch - viewH;
@@ -1059,7 +1174,7 @@ class App extends Canvas implements Runnable, PlayerListener {
 
     private void ensureRecVisible() {
         int rh = 44;
-        int viewH = (h - 22) - listTop();
+        int viewH = Math.max(1, (h - 22) - listTop());
         int yt = rsel * rh;
         if (yt < rscroll) rscroll = yt;
         if (yt + rh > rscroll + viewH) rscroll = yt + rh - viewH;
@@ -1081,7 +1196,13 @@ class App extends Canvas implements Runnable, PlayerListener {
         boolean down = (k == -2 || ga == DOWN || k == KEY_NUM8);
         boolean ok = (k == -5 || k == -6 || ga == FIRE || k == KEY_NUM5);
         boolean right = (k == -7);
-        int n = vids.size();
+
+        int n;
+        synchronized (vids) {
+            n = vids.size();
+        }
+        if (sel >= n && n > 0) sel = 0;
+
         if (up && n > 0) {
             sel = (sel + n - 1) % n;
             ensureVisible();
@@ -1091,7 +1212,15 @@ class App extends Canvas implements Runnable, PlayerListener {
             ensureVisible();
             repaint();
         } else if (ok) {
-            if (n > 0) play((Vid) vids.elementAt(sel));
+            Vid target = null;
+            if (n > 0) {
+                synchronized (vids) {
+                    if (sel >= 0 && sel < vids.size()) {
+                        target = (Vid) vids.elementAt(sel);
+                    }
+                }
+            }
+            if (target != null) play(target);
             else if (!scanning) startScan();
         } else if (right) {
             say("Qidiruv keyingi bosqichda");
@@ -1121,7 +1250,9 @@ class App extends Canvas implements Runnable, PlayerListener {
             return;
         }
         if (k == -6) {
-            if (recs.size() > 0) play((Vid) recs.elementAt(rsel));
+            if (recs.size() > 0 && rsel >= 0 && rsel < recs.size()) {
+                play((Vid) recs.elementAt(rsel));
+            }
             return;
         }
         if (k == KEY_NUM1) {
@@ -1159,4 +1290,3 @@ class App extends Canvas implements Runnable, PlayerListener {
             repaint();
         }
     }
-}
