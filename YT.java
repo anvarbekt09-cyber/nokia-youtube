@@ -229,19 +229,19 @@ class App extends Canvas implements Runnable, PlayerListener {
         for (int i = 0; i < low.length(); i++) {
             char c = low.charAt(i);
             switch (c) {
-                case '\u0430': c = 'a'; break; // а -> a
-                case '\u0435': case '\u0451': c = 'e'; break; // е, ё -> e
-                case '\u043e': c = 'o'; break; // о -> o
-                case '\u0441': c = 'c'; break; // с -> c
-                case '\u0440': c = 'p'; break; // р -> p
-                case '\u0445': c = 'x'; break; // х -> x
-                case '\u0443': c = 'y'; break; // у -> y
-                case '\u043a': c = 'k'; break; // к -> k
-                case '\u043c': c = 'm'; break; // м -> m
-                case '\u0442': c = 't'; break; // т -> t
-                case '\u043d': c = 'h'; break; // н -> h
-                case '\u0432': c = 'b'; break; // в -> b
-                case '\u0438': case '\u0456': c = 'i'; break; // и, і -> i
+                case '\u0430': c = 'a'; break;
+                case '\u0435': case '\u0451': c = 'e'; break;
+                case '\u043e': c = 'o'; break;
+                case '\u0441': c = 'c'; break;
+                case '\u0440': c = 'p'; break;
+                case '\u0445': c = 'x'; break;
+                case '\u0443': c = 'y'; break;
+                case '\u043a': c = 'k'; break;
+                case '\u043c': c = 'm'; break;
+                case '\u0442': c = 't'; break;
+                case '\u043d': c = 'h'; break;
+                case '\u0432': c = 'b'; break;
+                case '\u0438': case '\u0456': c = 'i'; break;
             }
             sb.append(c);
         }
@@ -425,8 +425,10 @@ class App extends Canvas implements Runnable, PlayerListener {
 
     private void addIfVideo(String url, String n) {
         String l = n.toLowerCase();
-        boolean okExt = l.endsWith(".3gp") || l.endsWith(".mp4") || l.endsWith(".3g2");
-        if (!okExt || n.length() <= 4) return;
+        boolean okExt = l.endsWith(".3gp") || l.endsWith(".3gpp") || l.endsWith(".mp4") || l.endsWith(".avi") || l.endsWith(".3g2");
+        if (!okExt) return;
+        int dot = n.lastIndexOf('.');
+        if (dot <= 0) return;
 
         String path = url + n;
         synchronized (vids) {
@@ -435,7 +437,7 @@ class App extends Canvas implements Runnable, PlayerListener {
             }
             Vid v = new Vid();
             v.path = path;
-            String base = n.substring(0, n.length() - 4);
+            String base = n.substring(0, dot);
             v.title = base.replace('_', ' ');
             vids.addElement(v);
         }
@@ -538,88 +540,86 @@ class App extends Canvas implements Runnable, PlayerListener {
     }
 
     private void makeThumb(Vid v) {
-        Player p = null;
+        Player temp = null;
         try {
-            p = Manager.createPlayer(v.path);
-            p.realize();
-            VideoControl c = (VideoControl) p.getControl("VideoControl");
-            if (c == null) return;
-            c.initDisplayMode(VideoControl.USE_DIRECT_VIDEO, this);
-            c.setDisplaySize(2, 2);
-            c.setDisplayLocation(0, 0);
-            c.setVisible(true);
+            temp = Manager.createPlayer(v.path);
+            temp.realize();
 
-            VolumeControl vl = (VolumeControl) p.getControl("VolumeControl");
+            VideoControl c = (VideoControl) temp.getControl("VideoControl");
+            if (c == null) return;
+
+            c.initDisplayMode(VideoControl.USE_DIRECT_VIDEO, this);
+            try {
+                c.setDisplayLocation(0, 0);
+                c.setDisplaySize(1, 1);
+                c.setVisible(true);
+            } catch (Throwable eVis) { }
+
+            VolumeControl vl = (VolumeControl) temp.getControl("VolumeControl");
             if (vl != null) {
                 try { vl.setMute(true); } catch (Throwable eM) {
                     try { vl.setLevel(0); } catch (Throwable eL) { }
                 }
             }
 
-            p.prefetch();
-            try {
-                long d = p.getDuration();
-                if (d > 2000000L) p.setMediaTime(d / 4);
-                else if (d > 0) p.setMediaTime(d / 3);
-            } catch (Throwable e0) { }
+            temp.start();
+            try { Thread.sleep(700); } catch (InterruptedException e1) { }
 
-            p.start();
-            try { Thread.sleep(280); } catch (InterruptedException e1) { }
+            byte[] data = c.getSnapshot(null);
+            try { temp.stop(); } catch (Throwable eSt) { }
 
-            byte[] raw = null;
-            try { raw = c.getSnapshot("encoding=jpeg"); } catch (Throwable eJ) { }
-            if (raw == null || raw.length == 0) {
-                try { raw = c.getSnapshot(null); } catch (Throwable eN) { }
-            }
-            if (raw == null || raw.length == 0) return;
-
-            Image big = Image.createImage(raw, 0, raw.length);
-            v.thumb = scaleSharp(big, Math.max(80, w - 16), 80);
-            thumbQ.addElement(v);
-            while (thumbQ.size() > 14) {
-                Vid o = (Vid) thumbQ.elementAt(0);
-                thumbQ.removeElementAt(0);
-                o.thumb = null;
-                if (o.stage == 2) o.stage = 1;
+            if (data != null && data.length > 0) {
+                Image thumbnail = Image.createImage(data, 0, data.length);
+                if (thumbnail != null) {
+                    Image small = resizeThumb(thumbnail, Math.max(40, w - 16), 80);
+                    v.thumb = (small != null) ? small : thumbnail;
+                    thumbQ.addElement(v);
+                    while (thumbQ.size() > 16) {
+                        Vid o = (Vid) thumbQ.elementAt(0);
+                        thumbQ.removeElementAt(0);
+                        o.thumb = null;
+                        if (o.stage == 2) o.stage = 1;
+                    }
+                }
             }
         } catch (Throwable e) {
         } finally {
-            if (p != null) {
-                try { p.stop(); } catch (Throwable e2) { }
-                try { p.close(); } catch (Throwable e3) { }
+            if (temp != null) {
+                try { temp.close(); } catch (Throwable e3) { }
             }
         }
     }
 
-    private Image scaleSharp(Image src, int maxW, int maxH) {
-        int sw = src.getWidth();
-        int sh = src.getHeight();
-        if (sw <= 0 || sh <= 0) return src;
-        if (sw <= maxW && sh <= maxH) return src;
+    private Image resizeThumb(Image source, int width, int height) {
+        try {
+            int sw = source.getWidth();
+            int sh = source.getHeight();
+            if (sw <= 0 || sh <= 0 || width <= 0 || height <= 0) return source;
 
-        int dw = maxW;
-        int dh = sh * maxW / sw;
-        if (dh > maxH) {
-            dh = maxH;
-            dw = sw * maxH / sh;
-        }
-        if (dw < 1) dw = 1;
-        if (dh < 1) dh = 1;
+            int dw = width;
+            int dh = sh * width / sw;
+            if (dh > height) {
+                dh = height;
+                dw = sw * height / sh;
+            }
+            if (dw < 1) dw = 1;
+            if (dh < 1) dh = 1;
 
-        int[] out = new int[dw * dh];
-        int[] row = new int[sw];
-        int lastY = -1;
-        for (int y = 0; y < dh; y++) {
-            int sy = y * sh / dh;
-            if (sy != lastY) {
-                src.getRGB(row, 0, sw, 0, sy, sw, 1);
-                lastY = sy;
+            int[] original = new int[sw * sh];
+            int[] result = new int[dw * dh];
+            source.getRGB(original, 0, sw, 0, 0, sw, sh);
+
+            for (int y = 0; y < dh; y++) {
+                int sy = y * sh / dh;
+                for (int x = 0; x < dw; x++) {
+                    int sx = x * sw / dw;
+                    result[y * dw + x] = original[sy * sw + sx];
+                }
             }
-            for (int x = 0; x < dw; x++) {
-                out[y * dw + x] = row[x * sw / dw];
-            }
+            return Image.createRGBImage(result, dw, dh, true);
+        } catch (Throwable e) {
+            return source;
         }
-        return Image.createRGBImage(out, dw, dh, false);
     }
 
     // ---------- ijro ----------
