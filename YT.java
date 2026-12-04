@@ -333,14 +333,14 @@ class App extends Canvas implements Runnable, PlayerListener {
     void scan() {
         try {
             String[] props = { "fileconn.dir.videos", "fileconn.dir.memorycard.videos" };
-            for (int i = 0; i < props.length && alive && vids.size() < 150; i++) {
+            for (int i = 0; i < props.length && alive && vids.size() < 100; i++) {
                 String u = null;
                 try { u = System.getProperty(props[i]); } catch (Throwable e) { }
                 if (u != null && u.length() > 0) walk(u, 0);
             }
             if (alive && vids.size() == 0 && !denied) {
                 Enumeration roots = FileSystemRegistry.listRoots();
-                while (roots != null && roots.hasMoreElements() && alive && vids.size() < 150 && !denied) {
+                while (roots != null && roots.hasMoreElements() && alive && vids.size() < 100 && !denied) {
                     String r = (String) roots.nextElement();
                     if (r != null && r.toLowerCase().indexOf("c:") < 0) {
                         walk("file:///" + r, 0);
@@ -349,7 +349,7 @@ class App extends Canvas implements Runnable, PlayerListener {
             }
             if (alive && vids.size() == 0 && !denied) {
                 Enumeration roots = FileSystemRegistry.listRoots();
-                while (roots != null && roots.hasMoreElements() && alive && vids.size() < 150 && !denied) {
+                while (roots != null && roots.hasMoreElements() && alive && vids.size() < 100 && !denied) {
                     String r = (String) roots.nextElement();
                     walk("file:///" + r, 0);
                 }
@@ -366,7 +366,7 @@ class App extends Canvas implements Runnable, PlayerListener {
     }
 
     private void walk(String url, int depth) {
-        if (depth > 3 || vids.size() >= 150 || !alive || denied) return;
+        if (depth > 4 || vids.size() >= 100 || !alive || denied) return;
         if (!url.endsWith("/")) url = url + "/";
         String key = url.toLowerCase();
         for (int i = 0; i < done.size(); i++) {
@@ -378,16 +378,16 @@ class App extends Canvas implements Runnable, PlayerListener {
         Vector dirs = new Vector();
         try {
             fc = (FileConnection) Connector.open(url, Connector.READ);
-            if (!fc.exists()) return;
+            if (!fc.exists() || !fc.isDirectory()) return;
             Enumeration en = fc.list();
             while (en != null && en.hasMoreElements() && alive) {
                 String n = (String) en.nextElement();
-                if (n == null || n.length() == 0) continue;
+                if (n == null || n.length() == 0 || n.equals("../") || n.equals("./")) continue;
                 if (n.endsWith("/")) {
                     if (!skipDir(n)) dirs.addElement(n);
                 } else {
                     addIfVideo(url, n);
-                    if (vids.size() >= 150) break;
+                    if (vids.size() >= 100) break;
                 }
             }
         } catch (SecurityException e) {
@@ -400,7 +400,7 @@ class App extends Canvas implements Runnable, PlayerListener {
             }
         }
 
-        for (int i = 0; i < dirs.size() && alive && vids.size() < 150 && !denied; i++) {
+        for (int i = 0; i < dirs.size() && alive && vids.size() < 100 && !denied; i++) {
             walk(url + (String) dirs.elementAt(i), depth + 1);
         }
     }
@@ -539,20 +539,20 @@ class App extends Canvas implements Runnable, PlayerListener {
         }
     }
 
-    private void makeThumb(Vid v) {
+    private Image getSnapshotFrame(String path) {
         Player temp = null;
         try {
-            temp = Manager.createPlayer(v.path);
+            temp = Manager.createPlayer(path);
             temp.realize();
 
             VideoControl c = (VideoControl) temp.getControl("VideoControl");
-            if (c == null) return;
+            if (c == null) return null;
 
             c.initDisplayMode(VideoControl.USE_DIRECT_VIDEO, this);
             try {
                 c.setDisplayLocation(0, 0);
                 c.setDisplaySize(1, 1);
-                c.setVisible(true);
+                c.setDisplayVisible(true);
             } catch (Throwable eVis) { }
 
             VolumeControl vl = (VolumeControl) temp.getControl("VolumeControl");
@@ -563,24 +563,13 @@ class App extends Canvas implements Runnable, PlayerListener {
             }
 
             temp.start();
-            try { Thread.sleep(700); } catch (InterruptedException e1) { }
+            try { Thread.sleep(1000); } catch (InterruptedException e1) { }
 
             byte[] data = c.getSnapshot(null);
             try { temp.stop(); } catch (Throwable eSt) { }
 
             if (data != null && data.length > 0) {
-                Image thumbnail = Image.createImage(data, 0, data.length);
-                if (thumbnail != null) {
-                    Image small = resizeThumb(thumbnail, Math.max(40, w - 16), 80);
-                    v.thumb = (small != null) ? small : thumbnail;
-                    thumbQ.addElement(v);
-                    while (thumbQ.size() > 16) {
-                        Vid o = (Vid) thumbQ.elementAt(0);
-                        thumbQ.removeElementAt(0);
-                        o.thumb = null;
-                        if (o.stage == 2) o.stage = 1;
-                    }
-                }
+                return Image.createImage(data, 0, data.length);
             }
         } catch (Throwable e) {
         } finally {
@@ -588,6 +577,7 @@ class App extends Canvas implements Runnable, PlayerListener {
                 try { temp.close(); } catch (Throwable e3) { }
             }
         }
+        return null;
     }
 
     private Image resizeThumb(Image source, int width, int height) {
@@ -596,29 +586,37 @@ class App extends Canvas implements Runnable, PlayerListener {
             int sh = source.getHeight();
             if (sw <= 0 || sh <= 0 || width <= 0 || height <= 0) return source;
 
-            int dw = width;
-            int dh = sh * width / sw;
-            if (dh > height) {
-                dh = height;
-                dw = sw * height / sh;
-            }
-            if (dw < 1) dw = 1;
-            if (dh < 1) dh = 1;
-
             int[] original = new int[sw * sh];
-            int[] result = new int[dw * dh];
+            int[] result = new int[width * height];
             source.getRGB(original, 0, sw, 0, 0, sw, sh);
 
-            for (int y = 0; y < dh; y++) {
-                int sy = y * sh / dh;
-                for (int x = 0; x < dw; x++) {
-                    int sx = x * sw / dw;
-                    result[y * dw + x] = original[sy * sw + sx];
+            for (int y = 0; y < height; y++) {
+                int sy = y * sh / height;
+                for (int x = 0; x < width; x++) {
+                    int sx = x * sw / width;
+                    result[y * width + x] = original[sy * sw + sx];
                 }
             }
-            return Image.createRGBImage(result, dw, dh, true);
+            return Image.createRGBImage(result, width, height, true);
         } catch (Throwable e) {
             return source;
+        }
+    }
+
+    private void makeThumb(Vid v) {
+        Image image = getSnapshotFrame(v.path);
+        if (image != null) {
+            int tw = Math.max(24, w - 16);
+            int th = 80;
+            Image small = resizeThumb(image, tw, th);
+            v.thumb = (small != null) ? small : image;
+            thumbQ.addElement(v);
+            while (thumbQ.size() > 16) {
+                Vid o = (Vid) thumbQ.elementAt(0);
+                thumbQ.removeElementAt(0);
+                o.thumb = null;
+                if (o.stage == 2) o.stage = 1;
+            }
         }
     }
 
@@ -675,7 +673,10 @@ class App extends Canvas implements Runnable, PlayerListener {
                 }
 
                 applyLayout();
-                if (c != null) c.setVisible(true);
+                if (c != null) {
+                    c.setVisible(true);
+                    try { c.setDisplayFullScreen(full); } catch (Throwable eFs) { }
+                }
                 applyVolumeToPlayer();
                 p.start();
                 applyVolumeToPlayer();
