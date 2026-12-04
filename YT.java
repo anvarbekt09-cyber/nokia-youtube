@@ -552,7 +552,7 @@ class App extends Canvas implements Runnable, PlayerListener {
             try {
                 c.setDisplayLocation(0, 0);
                 c.setDisplaySize(1, 1);
-                c.setDisplayVisible(true);
+                c.setVisible(true);
             } catch (Throwable eVis) { }
 
             VolumeControl vl = (VolumeControl) temp.getControl("VolumeControl");
@@ -586,18 +586,27 @@ class App extends Canvas implements Runnable, PlayerListener {
             int sh = source.getHeight();
             if (sw <= 0 || sh <= 0 || width <= 0 || height <= 0) return source;
 
+            int dw = width;
+            int dh = sh * width / sw;
+            if (dh > height) {
+                dh = height;
+                dw = sw * height / sh;
+            }
+            if (dw < 1) dw = 1;
+            if (dh < 1) dh = 1;
+
             int[] original = new int[sw * sh];
-            int[] result = new int[width * height];
+            int[] result = new int[dw * dh];
             source.getRGB(original, 0, sw, 0, 0, sw, sh);
 
             for (int y = 0; y < height; y++) {
-                int sy = y * sh / height;
+                int sy = y * sh / dh;
                 for (int x = 0; x < width; x++) {
                     int sx = x * sw / width;
                     result[y * width + x] = original[sy * sw + sx];
                 }
             }
-            return Image.createRGBImage(result, width, height, true);
+            return Image.createRGBImage(result, dw, dh, false);
         } catch (Throwable e) {
             return source;
         }
@@ -764,11 +773,11 @@ class App extends Canvas implements Runnable, PlayerListener {
     }
 
     public void playerUpdate(Player p, String event, Object data) {
-        if (p != player) return;
-        if (PlayerListener.STARTED.equals(event)) {
+        if (p != player || event == null) return;
+        if ("started".equals(event)) {
             playing = true;
             applyVolumeToPlayer();
-        } else if (PlayerListener.END_OF_MEDIA.equals(event)) {
+        } else if ("endOfMedia".equals(event)) {
             playing = false;
             ended = true;
         }
@@ -871,6 +880,13 @@ class App extends Canvas implements Runnable, PlayerListener {
         return i < 0 ? s : s.substring(0, i);
     }
 
+    private boolean inRecs(Vid target) {
+        for (int i = 0; i < recs.size(); i++) {
+            if (recs.elementAt(i) == target) return true;
+        }
+        return false;
+    }
+
     private void buildRecs() {
         recs = new Vector();
         if (cur == null) return;
@@ -886,7 +902,7 @@ class App extends Canvas implements Runnable, PlayerListener {
             for (int i = 0; i < vids.size(); i++) {
                 Vid v = (Vid) vids.elementAt(i);
                 if (v == cur) continue;
-                if (!recs.contains(v)) recs.addElement(v);
+                if (!inRecs(v)) recs.addElement(v);
             }
         }
     }
