@@ -18,10 +18,15 @@ public class YT extends MIDlet implements CommandListener {
     private final Command cmdSearchBack = new Command("Bekor", Command.BACK, 2);
 
     protected void startApp() {
+        Display d = Display.getDisplay(this);
         if (app == null) {
             app = new App(this);
+            d.setCurrent(app);
+            app.startLoop();
+        } else {
+            d.setCurrent(app);
+            app.onResumeMidlet();
         }
-        Display.getDisplay(this).setCurrent(app);
     }
 
     protected void pauseApp() {
@@ -114,6 +119,7 @@ class App extends Canvas implements Runnable, PlayerListener {
     private int t = 0;
     private int tick = 0;
     private volatile boolean alive = true;
+    private volatile boolean loopStarted = false;
     private volatile boolean scanning = true;
     private volatile boolean scanBusy = false;
     private volatile boolean denied = false;
@@ -164,10 +170,29 @@ class App extends Canvas implements Runnable, PlayerListener {
 
     App(YT m) {
         midlet = m;
-        setFullScreenMode(true);
+        try {
+            setFullScreenMode(true);
+        } catch (Throwable e) { }
         w = Math.max(1, getWidth());
         h = Math.max(1, getHeight());
-        new Thread(this).start();
+    }
+
+    void startLoop() {
+        if (loopStarted) return;
+        loopStarted = true;
+        try {
+            new Thread(this).start();
+        } catch (Throwable e) { }
+    }
+
+    void onResumeMidlet() {
+        w = Math.max(1, getWidth());
+        h = Math.max(1, getHeight());
+        if (state == PLAY) {
+            clearVideo = true;
+            applyLayout();
+        }
+        repaint();
     }
 
     protected void sizeChanged(int nw, int nh) {
@@ -200,7 +225,9 @@ class App extends Canvas implements Runnable, PlayerListener {
         if (!started) {
             started = true;
             startScan();
-            new Thread(new MetaWorker(this)).start();
+            try {
+                new Thread(new MetaWorker(this)).start();
+            } catch (Throwable e) { }
         }
         repaint();
     }
@@ -218,7 +245,12 @@ class App extends Canvas implements Runnable, PlayerListener {
         thumbQ.removeAllElements();
         sel = 0;
         scroll = 0;
-        new Thread(new Finder(this)).start();
+        try {
+            new Thread(new Finder(this)).start();
+        } catch (Throwable e) {
+            scanning = false;
+            scanBusy = false;
+        }
         repaint();
     }
 
@@ -286,7 +318,7 @@ class App extends Canvas implements Runnable, PlayerListener {
 
             if (state == SPLASH) {
                 t++;
-                if (t >= 60) {
+                if (t >= 50) {
                     goHome();
                     continue;
                 }
@@ -650,7 +682,11 @@ class App extends Canvas implements Runnable, PlayerListener {
         rscroll = 0;
         buildRecs();
         starts++;
-        new Thread(new Starter(this, v, starts)).start();
+        try {
+            new Thread(new Starter(this, v, starts)).start();
+        } catch (Throwable e) {
+            status = "Ijro xatosi";
+        }
         repaint();
     }
 
