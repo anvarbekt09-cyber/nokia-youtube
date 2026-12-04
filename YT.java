@@ -571,21 +571,35 @@ class App extends Canvas implements Runnable, PlayerListener {
         }
     }
 
-    private Image getSnapshotFrame(String path) {
+    // IMPROVED 3GP THUMBNAIL ENGINE
+    Image getThumbnail(String path) {
         Player temp = null;
         try {
+            // Video snapshot imkoniyatini tekshirish
+            String formats = null;
+            try {
+                formats = System.getProperty("video.snapshot.encodings");
+            } catch (Throwable eProp) { }
+            if (formats != null && formats.length() == 0) {
+                return null;
+            }
+
+            // 3GP videoni ochish
             temp = Manager.createPlayer(path);
             temp.realize();
 
-            VideoControl c = (VideoControl) temp.getControl("VideoControl");
-            if (c == null) return null;
+            VideoControl vcSnap = (VideoControl) temp.getControl("VideoControl");
+            if (vcSnap == null) {
+                return null;
+            }
 
-            c.initDisplayMode(VideoControl.USE_DIRECT_VIDEO, this);
+            // Video tasvirini tayyorlash
+            vcSnap.initDisplayMode(VideoControl.USE_DIRECT_VIDEO, this);
             try {
-                c.setDisplayLocation(0, 0);
-                c.setDisplaySize(1, 1);
-                c.setVisible(true);
-            } catch (Throwable eVis) { }
+                vcSnap.setDisplayLocation(0, 0);
+                vcSnap.setDisplaySize(120, 90);
+                vcSnap.setVisible(true);
+            } catch (Throwable e) { }
 
             VolumeControl vl = (VolumeControl) temp.getControl("VolumeControl");
             if (vl != null) {
@@ -594,19 +608,48 @@ class App extends Canvas implements Runnable, PlayerListener {
                 }
             }
 
-            temp.start();
-            try { Thread.sleep(1000); } catch (InterruptedException e1) { }
+            temp.prefetch();
 
-            byte[] data = c.getSnapshot(null);
-            try { temp.stop(); } catch (Throwable eSt) { }
+            // Video davomiyligini aniqlash
+            long duration = temp.getDuration();
+            long half = (duration > 0) ? (duration / 2) : 4000000L;
 
-            if (data != null && data.length > 0) {
-                return Image.createImage(data, 0, data.length);
+            long[] positions = new long[] {
+                0L,
+                1000000L,
+                2000000L,
+                3000000L,
+                half
+            };
+
+            // Bir nechta kadrni tekshirish
+            for (int i = 0; i < positions.length; i++) {
+                if (state == PLAY || !alive) break;
+                try {
+                    if (i > 0) {
+                        try { temp.stop(); } catch (Throwable eSt) { }
+                        try { temp.setMediaTime(positions[i]); } catch (Throwable eMt) { }
+                    }
+
+                    temp.start();
+                    try { Thread.sleep(900); } catch (InterruptedException eSl) { }
+
+                    byte[] data = vcSnap.getSnapshot(null);
+                    if (data != null && data.length > 100) {
+                        Image image = Image.createImage(data, 0, data.length);
+                        if (image != null) {
+                            return image;
+                        }
+                    }
+                } catch (Throwable e) {
+                    // Keyingi kadrni sinab ko'rish
+                }
             }
         } catch (Throwable e) {
         } finally {
             if (temp != null) {
-                try { temp.close(); } catch (Throwable e3) { }
+                try { temp.stop(); } catch (Throwable eSt2) { }
+                try { temp.close(); } catch (Throwable eCl) { }
             }
         }
         return null;
@@ -631,11 +674,11 @@ class App extends Canvas implements Runnable, PlayerListener {
             int[] result = new int[dw * dh];
             source.getRGB(original, 0, sw, 0, 0, sw, sh);
 
-            for (int y = 0; y < height; y++) {
+            for (int y = 0; y < dh; y++) {
                 int sy = y * sh / dh;
-                for (int x = 0; x < width; x++) {
-                    int sx = x * sw / width;
-                    result[y * width + x] = original[sy * sw + sx];
+                for (int x = 0; x < dw; x++) {
+                    int sx = x * sw / dw;
+                    result[y * dw + x] = original[sy * sw + sx];
                 }
             }
             return Image.createRGBImage(result, dw, dh, false);
@@ -645,7 +688,7 @@ class App extends Canvas implements Runnable, PlayerListener {
     }
 
     private void makeThumb(Vid v) {
-        Image image = getSnapshotFrame(v.path);
+        Image image = getThumbnail(v.path);
         if (image != null) {
             int tw = Math.max(24, w - 16);
             int th = 80;
