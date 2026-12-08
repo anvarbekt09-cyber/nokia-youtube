@@ -114,6 +114,11 @@ class App extends Canvas implements Runnable, PlayerListener {
     private static final int SEARCH = 3;
     private static final boolean LEFT_IS_FORWARD = true;
 
+    private static final String PREFERRED_VIDEO_DIR = "file:///E:/Videos/";
+    private static final int SINGLE_SEEK_SEC = 5;
+    private static final int DOUBLE_SEEK_SEC = 600; // 10 daqiqa
+    private static final long DOUBLE_TAP_MS = 500L;
+
     private YT midlet;
     private volatile int state = SPLASH;
     private int t = 0;
@@ -153,10 +158,12 @@ class App extends Canvas implements Runnable, PlayerListener {
     private String status = null;
     private long curSec = 0;
     private long totSec = -1;
-    private int volLevel = 100;
+    private int volLevel = 70;
     private volatile int starts = 0;
     private volatile int seekDir = 0;
     private int seekTick = 0;
+    private long lastLeftTap = 0L;
+    private long lastRightTap = 0L;
     private final Object lock = new Object();
     private Vector recs = new Vector();
     private int rsel = 0;
@@ -329,7 +336,7 @@ class App extends Canvas implements Runnable, PlayerListener {
                 if (seekDir != 0) {
                     seekTick++;
                     if (seekTick >= 6 && seekTick % 4 == 0) {
-                        seek(seekDir * 6, false);
+                        seek(seekDir * SINGLE_SEEK_SEC, false);
                         rp = true;
                     }
                 }
@@ -343,6 +350,15 @@ class App extends Canvas implements Runnable, PlayerListener {
                     if (nextV != null) {
                         play(nextV);
                         continue;
+                    } else {
+                        try {
+                            Player p = player;
+                            if (p != null) {
+                                p.stop();
+                                p.setMediaTime(0L);
+                            }
+                            curSec = 0;
+                        } catch (Throwable e) { }
                     }
                 } else if (tick % 20 == 0) {
                     updateTime();
@@ -364,12 +380,15 @@ class App extends Canvas implements Runnable, PlayerListener {
     // ---------- videolarni topish ----------
     void scan() {
         try {
+            walk(PREFERRED_VIDEO_DIR, 0);
+
             String[] props = { "fileconn.dir.videos", "fileconn.dir.memorycard.videos" };
-            for (int i = 0; i < props.length && alive && vids.size() < 100; i++) {
+            for (int i = 0; i < props.length && alive && vids.size() < 100 && !denied; i++) {
                 String u = null;
                 try { u = System.getProperty(props[i]); } catch (Throwable e) { }
                 if (u != null && u.length() > 0) walk(u, 0);
             }
+
             if (alive && vids.size() == 0 && !denied) {
                 Enumeration roots = FileSystemRegistry.listRoots();
                 while (roots != null && roots.hasMoreElements() && alive && vids.size() < 100 && !denied) {
@@ -379,6 +398,7 @@ class App extends Canvas implements Runnable, PlayerListener {
                     }
                 }
             }
+
             if (alive && vids.size() == 0 && !denied) {
                 Enumeration roots = FileSystemRegistry.listRoots();
                 while (roots != null && roots.hasMoreElements() && alive && vids.size() < 100 && !denied) {
@@ -425,7 +445,9 @@ class App extends Canvas implements Runnable, PlayerListener {
         } catch (SecurityException e) {
             denied = true;
         } catch (Throwable e) {
-            if (err == null && depth == 0) err = "Xato: " + e.toString();
+            if (err == null && depth == 0 && !PREFERRED_VIDEO_DIR.equals(url)) {
+                err = "Xotira kartasini tekshiring";
+            }
         } finally {
             if (fc != null) {
                 try { fc.close(); } catch (Throwable e2) { }
@@ -575,7 +597,6 @@ class App extends Canvas implements Runnable, PlayerListener {
     Image getThumbnail(String path) {
         Player temp = null;
         try {
-            // Video snapshot imkoniyatini tekshirish
             String formats = null;
             try {
                 formats = System.getProperty("video.snapshot.encodings");
@@ -584,7 +605,6 @@ class App extends Canvas implements Runnable, PlayerListener {
                 return null;
             }
 
-            // 3GP videoni ochish
             temp = Manager.createPlayer(path);
             temp.realize();
 
@@ -593,7 +613,6 @@ class App extends Canvas implements Runnable, PlayerListener {
                 return null;
             }
 
-            // Video tasvirini tayyorlash
             vcSnap.initDisplayMode(VideoControl.USE_DIRECT_VIDEO, this);
             try {
                 vcSnap.setDisplayLocation(0, 0);
@@ -610,7 +629,6 @@ class App extends Canvas implements Runnable, PlayerListener {
 
             temp.prefetch();
 
-            // Video davomiyligini aniqlash
             long duration = temp.getDuration();
             long half = (duration > 0) ? (duration / 2) : 4000000L;
 
@@ -622,7 +640,6 @@ class App extends Canvas implements Runnable, PlayerListener {
                 half
             };
 
-            // Bir nechta kadrni tekshirish
             for (int i = 0; i < positions.length; i++) {
                 if (state == PLAY || !alive) break;
                 try {
@@ -641,9 +658,7 @@ class App extends Canvas implements Runnable, PlayerListener {
                             return image;
                         }
                     }
-                } catch (Throwable e) {
-                    // Keyingi kadrni sinab ko'rish
-                }
+                } catch (Throwable e) { }
             }
         } catch (Throwable e) {
         } finally {
@@ -712,6 +727,8 @@ class App extends Canvas implements Runnable, PlayerListener {
     private void play(Vid v) {
         if (v == null) return;
         seekDir = 0;
+        lastLeftTap = 0L;
+        lastRightTap = 0L;
         stopPlayer();
         cur = v;
         state = PLAY;
@@ -738,7 +755,17 @@ class App extends Canvas implements Runnable, PlayerListener {
             if (token != starts || !alive || state != PLAY) return;
             Player p = null;
             try {
-                p = Manager.createPlayer(v.path);
+                String lower = v.path != null ? v.path.toLowerCase() : "";
+                if (lower.endsWith(".3gp") || lower.endsWith(".3gpp")) {
+                    try {
+                        p = Manager.createPlayer(v.path, "video/3gpp");
+                    } catch (Throwable eMime) {
+                        p = Manager.createPlayer(v.path);
+                    }
+                } else {
+                    p = Manager.createPlayer(v.path);
+                }
+
                 p.addPlayerListener(this);
                 p.realize();
                 VideoControl c = (VideoControl) p.getControl("VideoControl");
@@ -778,7 +805,7 @@ class App extends Canvas implements Runnable, PlayerListener {
                     v.dur = totSec;
                 }
             } catch (Throwable e) {
-                status = "Ijro xatosi: " + e.toString();
+                status = "Ushbu video formatini telefon ocholmadi.";
                 playing = false;
                 if (p != null && p != player) {
                     try { p.close(); } catch (Throwable e2) { }
@@ -873,6 +900,8 @@ class App extends Canvas implements Runnable, PlayerListener {
 
     private void leavePlay() {
         seekDir = 0;
+        lastLeftTap = 0L;
+        lastRightTap = 0L;
         starts++;
         stopPlayer();
         full = false;
@@ -916,25 +945,47 @@ class App extends Canvas implements Runnable, PlayerListener {
         try {
             long mt = p.getMediaTime();
             if (mt < 0) mt = curSec * 1000000L;
-            mt = mt + sec * 1000000L;
-            if (mt < 0) mt = 0;
+            mt = mt + (long) sec * 1000000L;
+            if (mt < 0L) mt = 0L;
             long d = p.getDuration();
-            if (d > 0 && mt > d - 500000L) mt = d - 500000L;
+            if (d > 0L && mt > d - 500000L) mt = d - 500000L;
             p.setMediaTime(mt);
             curSec = mt / 1000000L;
-            if (msg) say(sec > 0 ? "+10 s" : "-10 s");
+            if (msg) {
+                if (Math.abs(sec) >= 60) {
+                    int mins = sec / 60;
+                    say((mins > 0 ? "+" : "") + mins + " daqiqa");
+                } else {
+                    say((sec > 0 ? "+" : "") + sec + " s");
+                }
+            }
         } catch (Throwable e) {
             if (msg) say("O'tkazib bo'lmadi");
         }
     }
 
-    private void startSeek(boolean left) {
+    private void triggerSeekTap(boolean isLeftSide) {
+        long now = System.currentTimeMillis();
         int dir;
-        if (full) dir = LEFT_IS_FORWARD ? (left ? 1 : -1) : (left ? -1 : 1);
-        else dir = left ? -1 : 1;
+        if (full) {
+            dir = LEFT_IS_FORWARD ? (isLeftSide ? 1 : -1) : (isLeftSide ? -1 : 1);
+        } else {
+            dir = isLeftSide ? -1 : 1;
+        }
+
+        boolean isDouble;
+        if (isLeftSide) {
+            isDouble = (now - lastLeftTap < DOUBLE_TAP_MS);
+            lastLeftTap = isDouble ? 0L : now;
+        } else {
+            isDouble = (now - lastRightTap < DOUBLE_TAP_MS);
+            lastRightTap = isDouble ? 0L : now;
+        }
+
+        int delta = isDouble ? (dir * DOUBLE_SEEK_SEC) : (dir * SINGLE_SEEK_SEC);
         seekDir = dir;
         seekTick = 0;
-        seek(dir * 10, true);
+        seek(delta, true);
     }
 
     private void toggleFull() {
@@ -1354,7 +1405,7 @@ class App extends Canvas implements Runnable, PlayerListener {
     protected void keyPressed(int k) { handleKey(k); }
 
     protected void keyRepeated(int k) {
-        if (state == PLAY && (k == KEY_NUM1 || k == KEY_NUM3 || k == -10 || k == -11 || k == -36 || k == -37)) {
+        if (state == PLAY && (k == KEY_NUM1 || k == KEY_NUM3 || k == KEY_NUM7 || k == KEY_NUM9 || k == -10 || k == -11 || k == -36 || k == -37)) {
             handleKey(k);
             return;
         }
@@ -1504,6 +1555,14 @@ class App extends Canvas implements Runnable, PlayerListener {
             }
             return;
         }
+        if (k == KEY_NUM7) {
+            volume(-5);
+            return;
+        }
+        if (k == KEY_NUM9) {
+            volume(5);
+            return;
+        }
         if (k == KEY_NUM1 || k == -11 || k == -37) {
             volume(-10);
             return;
@@ -1515,11 +1574,11 @@ class App extends Canvas implements Runnable, PlayerListener {
         boolean left = (k == -3 || ga == LEFT || k == KEY_NUM4);
         boolean right = (k == -4 || ga == RIGHT || k == KEY_NUM6);
         if (left) {
-            startSeek(true);
+            triggerSeekTap(true);
             return;
         }
         if (right) {
-            startSeek(false);
+            triggerSeekTap(false);
             return;
         }
         if (k == -5 || ga == FIRE || k == KEY_NUM5) {
