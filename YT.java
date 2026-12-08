@@ -116,7 +116,7 @@ class App extends Canvas implements Runnable, PlayerListener {
 
     private static final String PREFERRED_VIDEO_DIR = "file:///E:/Videos/";
     private static final int SINGLE_SEEK_SEC = 5;
-    private static final int DOUBLE_SEEK_SEC = 600; // 10 daqiqa
+    private static final int DOUBLE_SEEK_SEC = 600;
     private static final long DOUBLE_TAP_MS = 500L;
 
     private YT midlet;
@@ -755,17 +755,7 @@ class App extends Canvas implements Runnable, PlayerListener {
             if (token != starts || !alive || state != PLAY) return;
             Player p = null;
             try {
-                String lower = v.path != null ? v.path.toLowerCase() : "";
-                if (lower.endsWith(".3gp") || lower.endsWith(".3gpp")) {
-                    try {
-                        p = Manager.createPlayer(v.path, "video/3gpp");
-                    } catch (Throwable eMime) {
-                        p = Manager.createPlayer(v.path);
-                    }
-                } else {
-                    p = Manager.createPlayer(v.path);
-                }
-
+                p = Manager.createPlayer(v.path);
                 p.addPlayerListener(this);
                 p.realize();
                 VideoControl c = (VideoControl) p.getControl("VideoControl");
