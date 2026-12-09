@@ -365,3 +365,4 @@ class PlayerScreen extends Canvas implements CommandListener {
         }
     }
 }
+
