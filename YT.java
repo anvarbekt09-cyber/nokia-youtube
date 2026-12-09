@@ -1,18 +1,17 @@
 
-import java.util.Vector;
 import java.util.Enumeration;
+import java.util.Vector;
+
 import javax.microedition.midlet.*;
 import javax.microedition.lcdui.*;
 import javax.microedition.io.*;
 import javax.microedition.io.file.*;
-import javax.microedition.media.*;
-import javax.microedition.media.control.*;
 
 public class YT extends MIDlet {
 
-    Display display;
+    static Display display;
     VideoList list;
-    PlayerScreen playerScreen;
+    PlayerScreen screen;
 
     public void startApp() {
         display = Display.getDisplay(this);
@@ -23,14 +22,14 @@ public class YT extends MIDlet {
 
     public void pauseApp() {}
 
-    public void destroyApp(boolean unconditional) {
-        if (playerScreen != null) playerScreen.stop();
+    public void destroyApp(boolean b) {
+        if (screen != null) screen.stop();
     }
 
-    void play(String path) {
-        playerScreen = new PlayerScreen(this, path);
-        display.setCurrent(playerScreen);
-        playerScreen.start();
+    void playVideo(String path) {
+        screen = new PlayerScreen(this, path);
+        display.setCurrent(screen);
+        screen.start();
     }
 }
 
@@ -44,11 +43,14 @@ class VideoList extends List implements CommandListener {
     Command exit = new Command("Chiqish", Command.EXIT, 3);
 
     VideoList(YT a) {
-        super("Video Library", List.IMPLICIT);
+        super("YouTube Offline", List.IMPLICIT);
+
         app = a;
+
         addCommand(open);
         addCommand(refresh);
         addCommand(exit);
+
         setCommandListener(this);
     }
 
@@ -63,37 +65,47 @@ class VideoList extends List implements CommandListener {
                 String root = (String) roots.nextElement();
                 scanFolder("file:///" + root, 0);
             }
+
         } catch (Exception e) {
-            append("Xotirani o'qib bo'lmadi", null);
+            append("Xotira xatosi", null);
         }
 
-        if (size() == 0) append("Video topilmadi", null);
+        if (files.size() == 0) {
+            append("Video topilmadi", null);
+        }
     }
 
     void scanFolder(String path, int depth) {
+
         if (depth > 5) return;
 
         FileConnection fc = null;
 
         try {
             fc = (FileConnection) Connector.open(path);
+
             if (!fc.exists() || !fc.isDirectory()) return;
 
             Enumeration en = fc.list();
 
             while (en.hasMoreElements()) {
+
                 String name = (String) en.nextElement();
                 String full = path + name;
 
                 if (name.endsWith("/")) {
                     scanFolder(full, depth + 1);
                 } else if (isVideo(name)) {
+
                     files.addElement(full);
                     append(name, null);
                 }
             }
+
         } catch (Exception e) {
+
         } finally {
+
             try {
                 if (fc != null) fc.close();
             } catch (Exception e) {}
@@ -101,7 +113,9 @@ class VideoList extends List implements CommandListener {
     }
 
     boolean isVideo(String name) {
+
         String s = name.toLowerCase();
+
         return s.endsWith(".3gp") ||
                s.endsWith(".3gpp") ||
                s.endsWith(".mp4") ||
@@ -109,18 +123,27 @@ class VideoList extends List implements CommandListener {
     }
 
     public void commandAction(Command c, Displayable d) {
+
         if (c == exit) {
+            app.destroyApp(true);
             app.notifyDestroyed();
+
         } else if (c == refresh) {
             scan();
+
         } else if (c == open) {
+
             int i = getSelectedIndex();
+
             if (i >= 0 && i < files.size()) {
-                app.play((String) files.elementAt(i));
+                app.playVideo((String) files.elementAt(i));
             }
         }
     }
 }
+
+import javax.microedition.media.*;
+import javax.microedition.media.control.*;
 
 class PlayerScreen extends Canvas implements CommandListener {
 
@@ -132,145 +155,212 @@ class PlayerScreen extends Canvas implements CommandListener {
     VolumeControl volume;
 
     boolean paused = false;
-    String message = "Video ochilmoqda...";
+    String message = "Video yuklanmoqda...";
 
     Command back = new Command("Orqaga", Command.BACK, 1);
     Command pause = new Command("Pauza", Command.OK, 2);
 
     PlayerScreen(YT a, String p) {
+
         app = a;
         path = p;
+
         addCommand(back);
         addCommand(pause);
+
         setCommandListener(this);
         setFullScreenMode(true);
     }
 
     void start() {
+
         try {
+
             player = Manager.createPlayer(path);
             player.realize();
 
-            video = (VideoControl) player.getControl(
-                "VideoControl"
-            );
+            video = (VideoControl)
+                player.getControl("VideoControl");
 
             if (video != null) {
-                Item item = (Item) video.initDisplayMode(
-                    VideoControl.USE_GUI_PRIMITIVE, null
+
+                video.initDisplayMode(
+                    VideoControl.USE_DIRECT_VIDEO,
+                    this
                 );
             }
 
-            volume = (VolumeControl) player.getControl(
-                "VolumeControl"
-            );
+            volume = (VolumeControl)
+                player.getControl("VolumeControl");
 
             player.prefetch();
 
             if (video != null) {
-                video.setDisplayLocation(0, 0);
-                video.setDisplaySize(
-                    getWidth(), getHeight()
-                );
-                video.setVisible(true);
+
+                try {
+                    video.setDisplaySize(
+                        getWidth(),
+                        getHeight()
+                    );
+
+                    video.setDisplayLocation(0, 0);
+                    video.setVisible(true);
+
+                } catch (Exception e) {}
             }
 
             player.start();
+
             message = "Ijro etilmoqda";
 
         } catch (Exception e) {
+
             message = "Video ochilmadi";
+
+            closePlayer();
         }
 
         repaint();
     }
 
-    void stop() {
+    void closePlayer() {
+
         try {
-            if (video != null) video.setVisible(false);
+            if (video != null) {
+                video.setVisible(false);
+            }
+        } catch (Exception e) {}
+
+        try {
             if (player != null) {
-                player.stop();
                 player.close();
             }
         } catch (Exception e) {}
 
         player = null;
         video = null;
+        volume = null;
+    }
+
+    void stop() {
+        closePlayer();
     }
 
     protected void paint(Graphics g) {
+
         g.setColor(0x000000);
-        g.fillRect(0, 0, getWidth(), getHeight());
+
+        g.fillRect(
+            0, 0,
+            getWidth(),
+            getHeight()
+        );
+
+        g.setColor(0xFFFFFF);
 
         if (player == null) {
-            g.setColor(0xFFFFFF);
-            g.drawString(message, 5, 10, Graphics.TOP | Graphics.LEFT);
+
+            g.drawString(
+                message,
+                getWidth() / 2,
+                getHeight() / 2,
+                Graphics.HCENTER | Graphics.TOP
+            );
         }
     }
 
     protected void keyPressed(int key) {
+
         int action = getGameAction(key);
 
         if (action == LEFT) {
-            seek(-10000);
+
+            seek(-10000000L);
+
         } else if (action == RIGHT) {
-            seek(10000);
-        } else if (action == FIRE) {
-            togglePause();
+
+            seek(10000000L);
+
         } else if (action == UP) {
+
             changeVolume(10);
+
         } else if (action == DOWN) {
+
             changeVolume(-10);
-        } else if (key == KEY_NUM0) {
+
+        } else if (action == FIRE || key == KEY_NUM0) {
+
             togglePause();
         }
     }
 
     void seek(long amount) {
+
         try {
-            if (player != null) {
-                long now = player.getMediaTime();
-                long target = now + amount;
-                if (target < 0) target = 0;
-                player.setMediaTime(target);
-            }
+
+            if (player == null) return;
+
+            long now = player.getMediaTime();
+
+            long target = now + amount;
+
+            if (target < 0) target = 0;
+
+            player.setMediaTime(target);
+
         } catch (Exception e) {}
     }
 
     void togglePause() {
+
         try {
+
             if (player == null) return;
 
             if (paused) {
+
                 player.start();
                 paused = false;
+                message = "Ijro etilmoqda";
+
             } else {
+
                 player.stop();
                 paused = true;
+                message = "Pauza";
             }
 
-            message = paused ? "Pauza" : "Ijro etilmoqda";
             repaint();
 
         } catch (Exception e) {}
     }
 
     void changeVolume(int amount) {
+
         try {
-            if (volume != null) {
-                int v = volume.getLevel() + amount;
-                if (v > 100) v = 100;
-                if (v < 0) v = 0;
-                volume.setLevel(v);
-            }
+
+            if (volume == null) return;
+
+            int v = volume.getLevel() + amount;
+
+            if (v > 100) v = 100;
+            if (v < 0) v = 0;
+
+            volume.setLevel(v);
+
         } catch (Exception e) {}
     }
 
     public void commandAction(Command c, Displayable d) {
+
         if (c == back) {
+
             stop();
-            app.display.setCurrent(app.list);
+            YT.display.setCurrent(app.list);
+
         } else if (c == pause) {
+
             togglePause();
         }
     }
