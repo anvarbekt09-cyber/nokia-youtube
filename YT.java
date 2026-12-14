@@ -7,29 +7,52 @@ import javax.microedition.lcdui.*;
 import javax.microedition.io.*;
 import javax.microedition.io.file.*;
 
+import javax.microedition.media.*;
+import javax.microedition.media.control.*;
+
 public class YT extends MIDlet {
 
     static Display display;
+
     VideoList list;
     PlayerScreen screen;
 
     public void startApp() {
         display = Display.getDisplay(this);
-        list = new VideoList(this);
+
+        if (list == null) {
+            list = new VideoList(this);
+        }
+
         display.setCurrent(list);
         list.scan();
     }
 
-    public void pauseApp() {}
+    public void pauseApp() {
+        if (screen != null) {
+            screen.pauseForApp();
+        }
+    }
 
-    public void destroyApp(boolean b) {
-        if (screen != null) screen.stop();
+    public void destroyApp(boolean unconditional) {
+        if (screen != null) {
+            screen.stop();
+        }
     }
 
     void playVideo(String path) {
         screen = new PlayerScreen(this, path);
         display.setCurrent(screen);
         screen.start();
+    }
+
+    void backToList() {
+        if (screen != null) {
+            screen.stop();
+            screen = null;
+        }
+
+        display.setCurrent(list);
     }
 }
 
@@ -76,7 +99,6 @@ class VideoList extends List implements CommandListener {
     }
 
     void scanFolder(String path, int depth) {
-
         if (depth > 5) return;
 
         FileConnection fc = null;
@@ -84,28 +106,30 @@ class VideoList extends List implements CommandListener {
         try {
             fc = (FileConnection) Connector.open(path);
 
-            if (!fc.exists() || !fc.isDirectory()) return;
+            if (!fc.exists() || !fc.isDirectory()) {
+                return;
+            }
 
             Enumeration en = fc.list();
 
             while (en.hasMoreElements()) {
-
                 String name = (String) en.nextElement();
-                String full = path + name;
+
+                if (name == null) continue;
+
+                String fullPath = path + name;
 
                 if (name.endsWith("/")) {
-                    scanFolder(full, depth + 1);
+                    scanFolder(fullPath, depth + 1);
                 } else if (isVideo(name)) {
-
-                    files.addElement(full);
+                    files.addElement(fullPath);
                     append(name, null);
                 }
             }
 
         } catch (Exception e) {
-
+            // Ruxsat berilmagan papkalar o'tkazib yuboriladi.
         } finally {
-
             try {
                 if (fc != null) fc.close();
             } catch (Exception e) {}
@@ -113,7 +137,6 @@ class VideoList extends List implements CommandListener {
     }
 
     boolean isVideo(String name) {
-
         String s = name.toLowerCase();
 
         return s.endsWith(".3gp") ||
@@ -132,20 +155,19 @@ class VideoList extends List implements CommandListener {
             scan();
 
         } else if (c == open) {
+            int index = getSelectedIndex();
 
-            int i = getSelectedIndex();
-
-            if (i >= 0 && i < files.size()) {
-                app.playVideo((String) files.elementAt(i));
+            if (index >= 0 && index < files.size()) {
+                app.playVideo(
+                    (String) files.elementAt(index)
+                );
             }
         }
     }
 }
 
-import javax.microedition.media.*;
-import javax.microedition.media.control.*;
-
-class PlayerScreen extends Canvas implements CommandListener {
+class PlayerScreen extends Canvas
+        implements CommandListener, PlayerListener {
 
     YT app;
     String path;
@@ -155,13 +177,14 @@ class PlayerScreen extends Canvas implements CommandListener {
     VolumeControl volume;
 
     boolean paused = false;
+    boolean fullScreen = false;
+
     String message = "Video yuklanmoqda...";
 
     Command back = new Command("Orqaga", Command.BACK, 1);
     Command pause = new Command("Pauza", Command.OK, 2);
 
     PlayerScreen(YT a, String p) {
-
         app = a;
         path = p;
 
@@ -173,50 +196,55 @@ class PlayerScreen extends Canvas implements CommandListener {
     }
 
     void start() {
-
         try {
+            message = "Video ochilmoqda...";
+            repaint();
 
             player = Manager.createPlayer(path);
+            player.addPlayerListener(this);
+
             player.realize();
 
+            // Video boshqaruvi
             video = (VideoControl)
                 player.getControl("VideoControl");
 
-            if (video != null) {
-
-                video.initDisplayMode(
-                    VideoControl.USE_DIRECT_VIDEO,
-                    this
-                );
-            }
-
+            // Ovoz boshqaruvi
             volume = (VolumeControl)
                 player.getControl("VolumeControl");
+
+            if (volume != null) {
+                volume.setMute(false);
+                volume.setLevel(100);
+            }
 
             player.prefetch();
 
             if (video != null) {
+                video.initDisplayMode(
+                    VideoControl.USE_DIRECT_VIDEO,
+                    this
+                );
 
                 try {
+                    video.setDisplayLocation(0, 0);
                     video.setDisplaySize(
                         getWidth(),
                         getHeight()
                     );
-
-                    video.setDisplayLocation(0, 0);
                     video.setVisible(true);
-
-                } catch (Exception e) {}
+                } catch (Exception e) {
+                    // Ayrim telefonlarda o'lcham boshqacha ishlaydi.
+                }
             }
 
             player.start();
 
+            paused = false;
             message = "Ijro etilmoqda";
 
         } catch (Exception e) {
-
-            message = "Video ochilmadi";
-
+            message = "Video yoki audio ochilmadi";
             closePlayer();
         }
 
@@ -224,7 +252,6 @@ class PlayerScreen extends Canvas implements CommandListener {
     }
 
     void closePlayer() {
-
         try {
             if (video != null) {
                 video.setVisible(false);
@@ -233,6 +260,7 @@ class PlayerScreen extends Canvas implements CommandListener {
 
         try {
             if (player != null) {
+                player.removePlayerListener(this);
                 player.close();
             }
         } catch (Exception e) {}
@@ -240,25 +268,28 @@ class PlayerScreen extends Canvas implements CommandListener {
         player = null;
         video = null;
         volume = null;
+        paused = false;
     }
 
     void stop() {
         closePlayer();
     }
 
+    void pauseForApp() {
+        try {
+            if (player != null && !paused) {
+                player.stop();
+                paused = true;
+            }
+        } catch (Exception e) {}
+    }
+
     protected void paint(Graphics g) {
-
         g.setColor(0x000000);
-
-        g.fillRect(
-            0, 0,
-            getWidth(),
-            getHeight()
-        );
-
-        g.setColor(0xFFFFFF);
+        g.fillRect(0, 0, getWidth(), getHeight());
 
         if (player == null) {
+            g.setColor(0xFFFFFF);
 
             g.drawString(
                 message,
@@ -269,41 +300,63 @@ class PlayerScreen extends Canvas implements CommandListener {
         }
     }
 
-    protected void keyPressed(int key) {
+    protected void keyPressed(int keyCode) {
 
-        int action = getGameAction(key);
+        int action = getGameAction(keyCode);
+
+        if (keyCode == KEY_POUND) {
+            toggleScreenMode();
+            return;
+        }
 
         if (action == LEFT) {
-
             seek(-10000000L);
 
         } else if (action == RIGHT) {
-
             seek(10000000L);
 
         } else if (action == UP) {
-
             changeVolume(10);
 
         } else if (action == DOWN) {
-
             changeVolume(-10);
 
-        } else if (action == FIRE || key == KEY_NUM0) {
-
+        } else if (action == FIRE || keyCode == KEY_NUM0) {
             togglePause();
         }
     }
 
-    void seek(long amount) {
-
+    // # tugmasi: oddiy va to'liq ekran rejimi
+    void toggleScreenMode() {
         try {
+            if (video == null) return;
 
+            fullScreen = !fullScreen;
+
+            video.setDisplayFullScreen(fullScreen);
+
+            if (!fullScreen) {
+                video.setDisplayLocation(0, 0);
+                video.setDisplaySize(
+                    getWidth(),
+                    getHeight()
+                );
+            }
+
+            repaint();
+
+        } catch (Exception e) {
+            message = "Ekran rejimi ishlamadi";
+            repaint();
+        }
+    }
+
+    void seek(long amount) {
+        try {
             if (player == null) return;
 
-            long now = player.getMediaTime();
-
-            long target = now + amount;
+            long current = player.getMediaTime();
+            long target = current + amount;
 
             if (target < 0) target = 0;
 
@@ -313,19 +366,15 @@ class PlayerScreen extends Canvas implements CommandListener {
     }
 
     void togglePause() {
-
         try {
-
             if (player == null) return;
 
             if (paused) {
-
                 player.start();
                 paused = false;
                 message = "Ijro etilmoqda";
 
             } else {
-
                 player.stop();
                 paused = true;
                 message = "Pauza";
@@ -333,36 +382,47 @@ class PlayerScreen extends Canvas implements CommandListener {
 
             repaint();
 
-        } catch (Exception e) {}
+        } catch (Exception e) {
+            message = "Pauza xatosi";
+            repaint();
+        }
     }
 
     void changeVolume(int amount) {
-
         try {
-
             if (volume == null) return;
 
-            int v = volume.getLevel() + amount;
+            volume.setMute(false);
 
-            if (v > 100) v = 100;
-            if (v < 0) v = 0;
+            int level = volume.getLevel() + amount;
 
-            volume.setLevel(v);
+            if (level > 100) level = 100;
+            if (level < 0) level = 0;
+
+            volume.setLevel(level);
 
         } catch (Exception e) {}
+    }
+
+    public void playerUpdate(
+        Player p,
+        String event,
+        Object data
+    ) {
+        if (event.equals(PlayerListener.END_OF_MEDIA)) {
+            paused = true;
+            message = "Video tugadi";
+            repaint();
+        }
     }
 
     public void commandAction(Command c, Displayable d) {
 
         if (c == back) {
-
-            stop();
-            YT.display.setCurrent(app.list);
+            app.backToList();
 
         } else if (c == pause) {
-
             togglePause();
         }
     }
 }
-
